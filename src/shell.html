@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="%%CSP%%">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Briefhafen</title>
+<link rel="icon" href="%%ICON%%">
+<style>%%STYLE%%</style>
+</head>
+<body>
+<section id="notices" aria-label="Hinweise"></section>
+<main id="start" hidden>
+%%HARBOUR%%
+<div class="panel">
+<p class="brand"><span class="sign">%%SIGN%%</span>Briefhafen</p>
+<h1>Ein Mailprogramm in einer einzigen Datei</h1>
+<p class="lead">Es gibt nichts zu installieren und keinen Server von uns. Was du hier liest, liegt nur in diesem Browser.</p>
+<div id="ways"></div>
+<p class="limits">Mit IMAP, POP3 und SMTP kommt Briefhafen nicht zurecht, denn eine Webseite darf solche Verbindungen nicht aufbauen.</p>
+</div>
+</main>
+<main id="work" hidden>
+<h1 class="spoken">Briefhafen</h1>
+<nav id="folders" aria-label="Ordner"></nav>
+<div class="split" id="split-folders"></div>
+<section id="list" aria-label="Nachrichten"></section>
+<div class="split" id="split-list"></div>
+<section id="reader" aria-label="Lesebereich"></section>
+<section id="compose" aria-label="Nachricht schreiben"></section>
+</main>
+<div id="drop" hidden><p>Zum Öffnen loslassen</p></div>
+<input type="file" id="files" multiple accept=".eml,.mbox,.mbx,message/rfc822" hidden>
+<div id="toast" role="status"></div>
+<noscript>Briefhafen braucht JavaScript.</noscript>
+<script type="text/plain" id="licences">%%LICENCES%%</script>
+<script>%%SCRIPT%%</script>
+</body>
+</html>

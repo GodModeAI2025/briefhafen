@@ -42,6 +42,13 @@ test('Hin und zurück mit PKCE', async () => {
   assert.equal(await finish({ storage, hash: '', clean() {} }), null);
 });
 
+test('Störung bei Microsoft: beim ersten Verbinden kommt nichts von selbst, das steht dann auch da', async () => {
+  const { storage, q } = await begin();
+  await assert.rejects(finish({ storage, now: 0, hash: back(q), clean() {}, fetch: answer(503, { error: 'x' }) }), (e) => /noch einmal verbinden/.test(e.message) && !/von selbst/.test(e.message));
+  storage.setItem('briefhafen.tokens.k', JSON.stringify({ access: 'alt', refresh: 'R1', until: 0 }));
+  await assert.rejects(tokenSource({ ...account, key: 'k' }, { storage, now: () => 1e9, fetch: answer(503, { error: 'x' }) })(), (e) => /antwortet gerade nicht/.test(e.message) && !/verbinden|von selbst/.test(e.message));
+});
+
 test('Fremde oder alte Rückkehr wird abgelehnt', async () => {
   const no = () => assert.fail('kein Abruf erwartet');
   const a = await begin();
@@ -75,6 +82,11 @@ test('Verlängern: ein Abruf für alle, abgelaufen heißt neu verbinden', async 
   const offline = tokenSource({ ...account, key: 'k' }, { storage, now: () => 1e9, fetch: async () => { throw new TypeError(); } });
   await assert.rejects(offline(), { kind: 'offline' });
   assert.ok(connected({ key: 'k' }, storage), 'ohne Netz bleibt die Anmeldung erhalten');
+  for (const [status, error] of [[503, 'x'], [429, 'x'], [400, 'temporarily_unavailable'], [400, 'server_error']]) {
+    const busy = tokenSource({ ...account, key: 'k' }, { storage, now: () => 1e9, fetch: answer(status, { error }) });
+    await assert.rejects(busy(), { kind: 'offline' }, status + ' ' + error);
+    assert.ok(connected({ key: 'k' }, storage), 'eine Störung bei Microsoft wirft sie nicht weg');
+  }
 });
 
 test('Fehlernummern in Sätzen', () => {

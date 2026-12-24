@@ -24,12 +24,37 @@ export function createModel(store, { channel = null } = {}) {
   };
   const LIVE = TABLES.filter((t) => t !== 'bodies');
 
-  async function load(tables = LIVE) {
+  // Reading and writing take turns, otherwise a reload could wipe a change made in between.
+  let turn = Promise.resolve();
+  const inTurn = (f) => {
+    const mine = turn.then(f);
+    turn = mine.catch(() => {});
+    return mine;
+  };
+  const load = (tables = LIVE) => inTurn(() => reload(tables));
+  const commit = (changes) => inTurn(() => write(changes));
+  const clear = () =>
+    inTurn(async () => {
+      await store.clear();
+      channel?.postMessage(LIVE);
+      await reload(LIVE);
+    });
+  // For records that several tabs work on: f sees what is stored right now, not what this tab remembers.
+  const change = (t, key, f) =>
+    inTurn(async () => {
+      const next = await store.change(t, key, f);
+      if (!next) return void (await reload([t]));
+      data[t].set(key, next);
+      channel?.postMessage([t]);
+      tell([t]);
+      return next;
+    });
+  async function reload(tables) {
     const lists = await Promise.all(tables.map((t) => store.all(t)));
     tables.forEach((t, i) => (data[t] = new Map(lists[i].map((x) => [x.key, x]))));
     tell(tables);
   }
-  async function commit(changes) {
+  async function write(changes) {
     await store.write(changes);
     const tables = Object.keys(changes);
     for (const t of tables) {
@@ -107,6 +132,8 @@ export function createModel(store, { channel = null } = {}) {
     store,
     load,
     commit,
+    change,
+    clear,
     all,
     get,
     setting,

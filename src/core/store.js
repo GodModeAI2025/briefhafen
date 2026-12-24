@@ -1,5 +1,9 @@
 // Every record carries a string "key". Both stores apply one write() completely or not at all.
+// A change per table is { put, del, under }, "under" deletes all keys that begin with it.
+// Only bodies know "under", the model keeps all other tables in memory and would not notice.
 export const TABLES = ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'ops', 'settings'];
+// What belongs to a mailbox and goes with it.
+const OWNED = ['folders', 'messages', 'bodies', 'drafts', 'ops'];
 
 export function memoryStore() {
   const data = Object.fromEntries(TABLES.map((t) => [t, new Map()]));
@@ -9,10 +13,16 @@ export function memoryStore() {
     get: async (t, key) => structuredClone(data[t].get(key)),
     write: async (changes) => {
       const copy = structuredClone(changes);
-      for (const [t, { put = [], del = [] }] of Object.entries(copy)) {
+      for (const [t, { put = [], del = [], under }] of Object.entries(copy)) {
         for (const key of del) data[t].delete(key);
+        if (under) for (const key of [...data[t].keys()]) if (key.startsWith(under)) data[t].delete(key);
         for (const x of put) data[t].set(x.key, x);
       }
+    },
+    change: async (t, key, f) => {
+      const next = f(structuredClone(data[t].get(key)));
+      if (next) data[t].set(key, structuredClone(next));
+      return next;
     },
     clear: async () => TABLES.forEach((t) => data[t].clear()),
   };
@@ -38,8 +48,18 @@ export async function browserStore(name = 'briefhafen') {
   const done = (tx) =>
     new Promise((ok, no) => {
       tx.oncomplete = () => ok();
-      tx.onerror = tx.onabort = () => no(tx.error || Error('Speichern abgebrochen.'));
+      // Not onerror: it comes first, and the reason is not yet known then.
+      tx.onabort = () => no(tx.error || Error('Speichern abgebrochen.'));
     });
+  // Another tab may have removed the mailbox a moment ago. Nothing of it comes back, however long the writing was under way.
+  // Asked last, because what may carry files has to be the first request.
+  const orphaned = (tx, t, list, found = () => {}) => {
+    if (!OWNED.includes(t)) return;
+    tx.objectStore('accounts').getAllKeys().onsuccess = (e) => {
+      const here = new Set(e.target.result);
+      for (const x of list) if (!here.has(x.account ?? x.key.split('|')[0])) tx.objectStore(t).delete(x.key), found();
+    };
+  };
   return {
     kind: 'indexeddb',
     all: (t) => wait(db.transaction(t).objectStore(t).getAll()),
@@ -47,20 +67,38 @@ export async function browserStore(name = 'briefhafen') {
     write: async (changes) => {
       const names = Object.keys(changes);
       if (!names.length) return;
-      const tx = db.transaction(names, 'readwrite');
+      const tx = db.transaction([...new Set([...names, 'accounts'])], 'readwrite');
       const end = done(tx);
       try {
-        for (const [t, { put = [], del = [] }] of Object.entries(changes)) {
-          const s = tx.objectStore(t);
-          for (const key of del) s.delete(key);
-          for (const x of put) s.put(x);
+        // First what may carry files. If WebKit refuses one after another request of the same step went through, the transaction stays open for good and all later ones wait for it.
+        for (const [t, { put = [] }] of Object.entries(changes)) for (const x of put) tx.objectStore(t).put(x);
+        for (const [t, { put = [], del = [], under }] of Object.entries(changes)) {
+          if (under) tx.objectStore(t).delete(IDBKeyRange.bound(under, under + '\uffff'));
+          const kept = new Set(put.map((x) => x.key));
+          for (const key of del) if (!kept.has(key)) tx.objectStore(t).delete(key);
         }
+        for (const [t, { put = [] }] of Object.entries(changes)) if (put.length) orphaned(tx, t, put);
       } catch (e) {
         end.catch(() => {});
         tx.abort();
         throw e;
       }
       await end;
+    },
+    // Looks and writes in one transaction, so no other tab gets in between. When f returns nothing, nothing is touched.
+    change: async (t, key, f) => {
+      const tx = db.transaction([...new Set([t, 'accounts'])], 'readwrite');
+      const end = done(tx);
+      const s = tx.objectStore(t);
+      let next;
+      s.get(key).onsuccess = (e) => {
+        next = f(e.target.result);
+        if (!next) return;
+        s.put(next);
+        orphaned(tx, t, [next], () => (next = undefined));
+      };
+      await end;
+      return next;
     },
     clear: async () => {
       const tx = db.transaction(TABLES, 'readwrite');

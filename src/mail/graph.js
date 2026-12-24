@@ -10,7 +10,7 @@ const TEXT = {
   right: 'Microsoft verweigert den Zugriff. Dem Zugang fehlt ein Recht, oder die Firma lässt es nicht zu.',
   gone: 'Das gibt es im Postfach nicht mehr.',
   stale: 'Der Abgleichstand ist abgelaufen.',
-  busy: 'Microsoft bremst gerade. Der nächste Versuch kommt von selbst.',
+  busy: 'Microsoft bremst gerade.',
   offline: 'Microsoft ist nicht erreichbar. Entweder fehlt das Netz oder eine Sperre im Browser verhindert die Verbindung.',
   unsure: 'Die Antwort von Microsoft kam nicht an. Ob der Auftrag ausgeführt wurde, ist offen.',
   large: 'Die Nachricht ist für dieses Postfach zu groß.',
@@ -50,7 +50,7 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
     active++;
   };
 
-  async function call(method, path, { body, prefer = [], immutable = true, background = false, repeat = method !== 'POST', raw = false, timeout = 30000 } = {}) {
+  async function call(method, path, { body, prefer = [], immutable = true, background = false, repeat = method !== 'POST', raw = false, timeout = 30000, again = () => {} } = {}) {
     const url = path.startsWith('https:') ? path : ROOT + path;
     // Links from responses are followed too, so the token must never leave this host.
     if (!url.startsWith(ROOT + '/')) throw new GraphError('refused', 0, 'fremde Adresse');
@@ -59,8 +59,12 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     };
     let renewed = false;
+    let lost = false;
     for (let attempt = 1; ; attempt++) {
-      if (pausedUntil > now()) await sleep(Math.min(pausedUntil - now(), 60000));
+      const paused = pausedUntil > now();
+      if (paused) await sleep(Math.min(pausedUntil - now(), 60000));
+      // What the caller checked may no longer hold after a wait. again() looks once more and throws when it does not.
+      if (paused || attempt > 1) await again(lost);
       headers.Authorization = 'Bearer ' + (await token(false));
       await enter(background);
       let res, data;
@@ -87,6 +91,7 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
       } finally {
         release();
       }
+      lost ||= !res || res.status >= 500;
       if (!res) {
         await sleep(500 * 2 ** attempt);
         continue;

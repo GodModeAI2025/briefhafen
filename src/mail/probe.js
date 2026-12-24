@@ -1,5 +1,8 @@
 // A small Microsoft Graph for mail. It backs the trial mailbox and every test,
 // so it refuses what the real service documents as an error instead of being lenient.
+/* global TEST */
+// Planned faults and the log are for the tests. The page that people get is built without them.
+const HELP = typeof TEST === 'undefined' || TEST;
 const ROOT = 'https://graph.microsoft.com/v1.0';
 const UPLOAD = 'https://outlook.office.com/probe/upload/';
 const WELL_KNOWN = [
@@ -82,7 +85,10 @@ export function createGraph({
       isHidden: false,
     };
   };
-  const changed = (m, folderId, kind) => changes.push({ seq: ++sequence, folderId, id: m.key, kind });
+  const changed = (m, folderId, kind) => {
+    changes.push({ seq: ++sequence, folderId, id: m.key, kind });
+    m.changeKey = 'K' + sequence;
+  };
   // Without the immutable preference an ID dies with the next move, as documented.
   const shortId = (m) => 'M' + m.key.slice(1) + '-' + m.moves;
   const find = (ref) => {
@@ -93,6 +99,7 @@ export function createGraph({
   const show = (m, { select, immutable, text, expand } = {}) => {
     const full = {
       id: immutable ? m.key : shortId(m),
+      changeKey: m.changeKey,
       parentFolderId: m.parentFolderId,
       conversationId: m.conversationId,
       internetMessageId: m.internetMessageId,
@@ -429,7 +436,10 @@ export function createGraph({
     }
     if (is('DELETE', /^\/me\/messages\/([^/]+)\/attachments\/([^/]+)$/i)) {
       const m = find(hit[1]);
-      m.attachments = m.attachments.filter((a) => a.id !== decodeURIComponent(hit[2]));
+      const at = m.attachments.findIndex((a) => a.id === decodeURIComponent(hit[2]));
+      if (at < 0) refuse(404, 'ErrorItemNotFound', 'Anhang nicht gefunden.');
+      m.attachments.splice(at, 1);
+      changed(m, m.parentFolderId, 'full');
       return { status: 204, headers: {}, body: null };
     }
     if (is('POST', /^\/me\/messages\/([^/]+)\/attachments\/createUploadSession$/i)) {
@@ -472,17 +482,18 @@ export function createGraph({
       size: total,
       contentBytes: btoa(text),
     });
+    changed(u.message, u.message.parentFolderId, 'full');
     uploads.delete(id);
     return { status: 201, headers: { location: UPLOAD + 'fertig' }, body: null };
   }
 
   async function handle({ method = 'GET', url, headers = {}, body = null }) {
     headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
-    log.push({ method, url, headers, body });
-    const planned = failures.findIndex((f) => (!f.match || f.match.test(method + ' ' + url)) && !f.after--);
+    if (HELP) log.push({ method, url, headers, body });
+    const planned = !HELP ? -1 : failures.findIndex((f) => (!f.match || f.match.test(method + ' ' + url)) && !f.after--);
     running++;
     try {
-      if (planned >= 0) {
+      if (HELP && planned >= 0) {
         const f = failures[planned];
         f.after = 0;
         if (--f.times <= 0) failures.splice(planned, 1);
@@ -524,9 +535,9 @@ export function createGraph({
       for (const r of list) {
         const inner = Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
         if (r.body && !inner['content-type']) refuse(400, 'BadRequest', 'Im Paket fehlt Content-Type.');
-        const failure = failures.findIndex((f) => f.inner?.test(r.method + ' ' + r.url));
+        const failure = !HELP ? -1 : failures.findIndex((f) => f.inner?.test(r.method + ' ' + r.url));
         try {
-          if (failure >= 0) {
+          if (HELP && failure >= 0) {
             const f = failures[failure];
             if (--f.times <= 0) failures.splice(failure, 1);
             refuse(f.status, f.code || 'Probe', 'Geplanter Fehler', f.headers);
@@ -557,10 +568,12 @@ export function createGraph({
     move: (m, ref) => move(m, folder(ref).id),
     purge: (m) => move(m, PURGED),
     outbound,
-    log,
-    expireDelta: () => (oldestDelta = ++sequence),
-    // { status, times, after, match, inner, headers, offline, lost }
-    fail: (f) => failures.push({ times: 1, after: 0, ...(f.inner ? { match: /^$/ } : {}), ...f }),
+    ...(HELP && {
+      log,
+      expireDelta: () => (oldestDelta = ++sequence),
+      // { status, times, after, match, inner, headers, offline, lost }
+      fail: (f) => failures.push({ times: 1, after: 0, ...(f.inner ? { match: /^$/ } : {}), ...f }),
+    }),
   };
 }
 

@@ -2,12 +2,14 @@
 // Order of a run: own changes up, outbox, folder list, then the changes of each folder down.
 import { ROLES, keyOf, uid } from '../core/model.js';
 import { GraphError } from './graph.js';
+import { clean } from './check.js';
+import { words } from './outbox.js';
 
 export const FIELDS =
   'subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,isDraft,flag,importance,categories,hasAttachments,conversationId,internetMessageId,bodyPreview,parentFolderId';
 const FLAGS = { notFlagged: '', flagged: 'flagged', complete: 'complete' };
 const ALWAYS = ['inbox', 'drafts', 'sentitems'];
-const person = (r) => ({ name: r?.emailAddress?.name || '', address: r?.emailAddress?.address || '' });
+const person = (r) => ({ name: clean(r?.emailAddress?.name), address: clean(r?.emailAddress?.address) });
 
 export function fromGraph(account, m, folder = m.parentFolderId) {
   return {
@@ -18,7 +20,7 @@ export function fromGraph(account, m, folder = m.parentFolderId) {
     conversation: m.conversationId || m.id,
     mid: m.internetMessageId || '',
     at: Date.parse(m.receivedDateTime) || 0,
-    subject: m.subject || '',
+    subject: clean(m.subject),
     from: person(m.from),
     to: (m.toRecipients || []).map(person),
     cc: (m.ccRecipients || []).map(person),
@@ -28,7 +30,7 @@ export function fromGraph(account, m, folder = m.parentFolderId) {
     importance: m.importance || 'normal',
     categories: m.categories || [],
     files: !!m.hasAttachments,
-    preview: (m.bodyPreview || '').replace(/\s+/g, ' ').trim(),
+    preview: clean(m.bodyPreview).replace(/\s+/g, ' '),
   };
 }
 
@@ -62,34 +64,55 @@ export function createSync({ model, account, client, now = () => Date.now(), not
       for (const o of ops()) {
         if (busy.has(o.message)) continue;
         busy.add(o.message);
+        // One of these per package: looking at a second one may take a minute, and by then the first look is stale.
+        if (o.unsent && part.some((x) => x.unsent)) continue;
         part.push(o);
         if (part.length === 20) break;
       }
+      // The copy of a mail that may have gone out after all, or on which somebody writes elsewhere. Cleared away is only a draft as this program left it.
+      for (const o of part.filter((o) => o.unsent)) {
+        const m = await client.call('GET', '/me/messages/' + encodeURIComponent(o.message) + '?$select=isDraft,changeKey').catch((e) => { if (e.kind !== 'gone') throw e; });
+        if (m?.isDraft && m.changeKey === o.seen) continue;
+        part.splice(part.indexOf(o), 1);
+        await model.commit({ ops: { del: [o.key] } });
+      }
+      if (!part.length && ops().length) continue;
       if (!part.length) return;
-      const answers = await client.batch(part.map(request));
+      // The same when the package itself had to wait. The next run looks again.
+      const again = () => {
+        if (part.some((o) => o.unsent)) throw new GraphError('busy');
+      };
+      const answers = await client.batch(part.map(request), { again });
       const done = [];
       const rejected = [];
       let stop = null;
       answers.forEach(({ error }, i) => {
-        if (!error || error.kind === 'gone') done.push(part[i].key);
-        else if (['refused', 'right', 'large', 'stale'].includes(error.kind)) rejected.push({ op: part[i], error });
+        // Gone for a move may mean the folder. The message is still there then.
+        if (!error || (error.kind === 'gone' && part[i].kind !== 'move')) done.push(part[i].key);
+        else if (['refused', 'right', 'large', 'stale', 'gone'].includes(error.kind)) rejected.push({ op: part[i], error });
         else stop ||= error;
       });
-      await model.commit({ ops: { del: [...done, ...rejected.map((r) => r.op.key)] } });
-      for (const { op, error } of rejected) await restore(op, error);
+      await model.commit({ ops: { del: done } });
+      for (const { op, error } of rejected) {
+        await restore(op, error);
+        await model.commit({ ops: { del: [op.key] } });
+      }
       if (stop) throw stop;
     }
   }
   // The server said no: show its version again and say so.
   async function restore(op, error) {
-    notify({ kind: 'rejected', text: error.message });
+    let text = (error.kind === 'gone' ? 'Den Ordner, in den die Nachricht sollte, gibt es nicht mehr.' : error.message) + ' Der alte Stand ist wieder da.';
     try {
       const m = await client.call('GET', '/me/messages/' + encodeURIComponent(op.message) + '?$select=' + FIELDS);
       await model.commit({ messages: { put: [fromGraph(id, m)] } });
     } catch (e) {
       if (e.kind !== 'gone') throw e;
-      await model.commit({ messages: { del: [keyOf(id, op.message)] } });
+      text = 'Die Nachricht gibt es im Postfach nicht mehr.';
+      const gone = { del: [keyOf(id, op.message)] };
+      await model.commit({ messages: gone, bodies: gone });
     }
+    notify({ kind: 'rejected', text });
   }
 
   // ---- folders ----
@@ -137,13 +160,20 @@ export function createSync({ model, account, client, now = () => Date.now(), not
       $filter: 'receivedDateTime ge ' + new Date(since).toISOString().replace(/\.\d+Z$/, 'Z'),
       $orderby: 'receivedDateTime desc',
     });
-  async function folder(folderId, again = true) {
+  const sameWindow = (f) => f.sync?.days === days() && f.sync.since <= now() - days() * 864e5 + 36e5;
+  // false: it gave way after a page and goes on from there the next time.
+  async function folder(folderId, rest = () => true, again = true) {
     const key = keyOf(id, folderId);
     let f = model.get('folders', key);
-    if (!f) return;
+    if (!f) return true;
     // A full read marks what it saw. What it did not see is dropped only once it reached the end.
-    if (!f.sync?.link) f = { ...f, sync: { run: uid(), since: now() - days() * 864e5, link: null } };
+    // Another window than last time means reading it all again, and what lies outside leaves this browser.
+    // The same when the clock ran ahead at that time, the window would begin in the future.
+    const moved = !!f.sync?.days && !sameWindow(f);
+    if (!f.sync?.link || moved) f = { ...f, sync: { run: uid(), since: now() - days() * 864e5, link: null, days: days(), trim: moved } };
     let link = f.sync.link || first(f, f.sync.since);
+    // The numbers from when this read began. What comes in before its end shows as other numbers in the next run.
+    const begun = f.sync.begun ?? numbers(f);
     try {
       while (link) {
         const page = await client.call('GET', link, { prefer: ['odata.maxpagesize=50'], background: true });
@@ -151,8 +181,8 @@ export function createSync({ model, account, client, now = () => Date.now(), not
         const end = page['@odata.deltaLink'];
         if (!next && !end) throw new GraphError('refused', 0, 'Abgleich ohne Fortsetzung');
         const current = model.get('folders', key);
-        if (!current) return;
-        const { run, since } = f.sync;
+        if (!current) return true;
+        const { run, since, trim } = f.sync;
         const waiting = pending();
         const put = [];
         const del = [];
@@ -182,25 +212,32 @@ export function createSync({ model, account, client, now = () => Date.now(), not
           if (!old && !run && !m.read && f.role === 'inbox') fresh.push(m);
           put.push(m);
         }
-        const sync = { link: next || end, run: next ? run : undefined, since, done: f.sync.done || !!end };
-        if (end && run)
-          for (const m of model.all('messages'))
-            if (m.account === id && m.folder === folderId && m.at >= since && m.run !== run && !waiting.has(m.id) && !put.some((x) => x.key === m.key))
-              del.push(m.key);
+        const unseen =
+          end && run
+            ? model.all('messages').filter((m) => m.account === id && m.folder === folderId && (trim || m.at >= since) && m.run !== run && !waiting.has(m.id) && !put.some((x) => x.key === m.key))
+            : [];
+        // Before anything is dropped, the changes since the read began. What was moved here meanwhile is among them.
+        const more = next || (!f.sync.sure && (unseen.length || begun !== numbers(current)) && end);
+        if (!more) del.push(...unseen.map((m) => m.key));
+        const sync = { ...f.sync, link: next || end, ...(more ? { begun, sure: f.sync.sure || !next } : { run: undefined, trim: false, begun: undefined, sure: undefined, done: true, numbers: begun }) };
         f = { ...current, sync };
+        // The text of a draft changes, last when it is sent. The copy here would go on showing the old one.
+        const stale = put.filter((m) => m.draft || model.get('messages', m.key)?.draft).map((m) => m.key);
         await model.commit({
           folders: { put: [f] },
           ...(put.length || del.length ? { messages: { put, del } } : {}),
-          ...(del.length ? { bodies: { del } } : {}),
+          ...(del.length || stale.length ? { bodies: { del: [...del, ...stale] } } : {}),
         });
         if (fresh.length) notify({ kind: 'new', messages: fresh });
-        link = next;
+        link = more;
+        if (link && !rest()) return false;
       }
+      return true;
     } catch (e) {
-      if (e.kind === 'gone') return;
+      if (e.kind === 'gone') return true;
       if (e.kind !== 'stale' || !again) throw e;
       await model.commit({ folders: { put: [{ ...model.get('folders', key), sync: null }] } });
-      return folder(folderId, false);
+      return folder(folderId, rest, false);
     }
   }
   // Older than the window: an ordinary list, page by page, on request.
@@ -232,28 +269,30 @@ export function createSync({ model, account, client, now = () => Date.now(), not
     const cached = await model.store.get('bodies', message.key);
     if (cached) return cached;
     const path = '/me/messages/' + encodeURIComponent(message.id);
-    const m = await client.call('GET', path + '?$select=body,replyTo,bccRecipients,internetMessageHeaders');
+    const m = await client.call('GET', path + '?$select=isDraft,subject,body,toRecipients,ccRecipients,bccRecipients,importance,replyTo,internetMessageHeaders,changeKey');
     const html = m.body?.contentType?.toLowerCase() === 'html';
     const content = m.body?.content || '';
-    let files = [];
-    if (message.files || /\bcid:/i.test(content)) {
-      const list = await client.call('GET', path + '/attachments?$select=id,name,contentType,size,isInline');
-      files = list.value.map((a) => ({
-        id: a.id,
-        name: a.name || 'Anhang',
-        type: a.contentType || 'application/octet-stream',
-        size: a.size || 0,
-        inline: !!a.isInline,
-        kind: /itemAttachment/i.test(a['@odata.type']) ? 'item' : /referenceAttachment/i.test(a['@odata.type']) ? 'link' : 'file',
-      }));
-      if (/\bcid:/i.test(content))
-        for (const a of files.filter((x) => x.kind === 'file' && x.size < 5e6 && (x.inline || /^image\//.test(x.type)))) {
-          const full = await client.call('GET', path + '/attachments/' + encodeURIComponent(a.id));
-          if (full.contentId) Object.assign(a, { cid: full.contentId.replace(/^<|>$/g, ''), data: full.contentBytes });
-        }
-    }
+    // Always, because "hasAttachments" is silent about files that are only called inline.
+    const list = await client.call('GET', path + '/attachments?$select=id,name,contentType,size,isInline');
+    const files = list.value.map((a) => ({
+      id: a.id,
+      name: clean(a.name) || 'Anhang',
+      type: a.contentType || 'application/octet-stream',
+      size: a.size || 0,
+      inline: !!a.isInline,
+      kind: /itemAttachment/i.test(a['@odata.type']) ? 'item' : /referenceAttachment/i.test(a['@odata.type']) ? 'link' : 'file',
+    }));
+    if (/\bcid:/i.test(content))
+      for (const a of files.filter((x) => x.kind === 'file' && x.size < 5e6 && (x.inline || /^image\//.test(x.type)))) {
+        const full = await client.call('GET', path + '/attachments/' + encodeURIComponent(a.id));
+        if (full.contentId) Object.assign(a, { cid: full.contentId.replace(/^<|>$/g, ''), data: full.contentBytes });
+      }
+    // Who goes on writing needs all of it from the same moment, the list may be older.
+    const { subject, to, cc, importance } = fromGraph(id, m);
     const result = {
       key: message.key,
+      version: m.changeKey,
+      ...(m.isDraft ? { head: { subject, to, cc, importance }, words: words(m) } : {}),
       ...(html ? { html: content } : { text: content }),
       replyTo: (m.replyTo || []).map(person),
       bcc: (m.bccRecipients || []).map(person),
@@ -267,14 +306,28 @@ export function createSync({ model, account, client, now = () => Date.now(), not
     client.call('GET', '/me/messages/' + encodeURIComponent(message.id) + '/attachments/' + encodeURIComponent(file.id) + '/$value', { raw: true, timeout: 300000 });
   const source = (message) => client.call('GET', '/me/messages/' + encodeURIComponent(message.id) + '/$value', { raw: true, timeout: 300000 });
 
-  async function run({ open = [], quick = false, outbox = async () => {} } = {}) {
+  const numbers = (f) => f.unread + '/' + f.total;
+  // rest() says whether the remaining pages and folders may go on. Somebody who waits for something comes first.
+  // false: it gave way, and something is left to load.
+  async function run({ open = [], quick = false, rest = () => true, outbox = async () => {} } = {}) {
     await push();
     await outbox();
     if (!quick || !model.folders(id).length) await folders();
     const wanted = model.folders(id).filter((f) => (quick ? f.role === 'inbox' : ALWAYS.includes(f.role)) || open.includes(f.id));
     wanted.sort((a, b) => open.includes(b.id) - open.includes(a.id));
-    for (const f of wanted) await folder(f.id);
+    for (const f of wanted) if (!(await folder(f.id, rest))) return false;
     await refreshAccount({ syncedAt: now() });
+    if (quick) return true;
+    // All others once, later only those with other numbers on the server. What leaves the numbers alone shows when the folder is opened.
+    for (const { key } of model.folders(id)) {
+      const f = model.get('folders', key);
+      if (!f || wanted.some((w) => w.key === key) || (f.sync?.done && sameWindow(f) && f.sync.numbers === numbers(f))) continue;
+      // One folder that Microsoft does not hand out must not keep the others away.
+      if ((await folder(f.id, rest).catch((e) => { if (!['refused', 'right'].includes(e.kind)) throw e; })) === false) return false;
+      // Asked only now, so that one of them gets its turn however often somebody wants something else.
+      if (!rest()) return false;
+    }
+    return true;
   }
 
   return { run, push, folders, folder, older, search, body, download, source, client };

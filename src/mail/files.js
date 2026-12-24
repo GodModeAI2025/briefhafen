@@ -1,6 +1,7 @@
 // Mail from files: EML and mbox.
 import PostalMime from 'postal-mime';
 import { keyOf } from '../core/model.js';
+import { clean, cidOf } from './check.js';
 
 export const LIMIT = 60 * 1024 * 1024;
 
@@ -33,7 +34,6 @@ export function splitMbox(bytes) {
   });
 }
 
-const clean = (s) => String(s || '').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();
 const people = (list) => (list || []).flatMap((x) => x.group || [x]).filter((x) => x.address).map((x) => ({ name: clean(x.name), address: clean(x.address) }));
 
 export async function readMessage(bytes, account, folder) {
@@ -41,17 +41,22 @@ export async function readMessage(bytes, account, folder) {
   const header = (k) => mail.headers.find((h) => h.key === k)?.value || '';
   if (!mail.from?.address && !mail.subject && !mail.date && !mail.messageId) throw Error('Das ist keine Mail.');
   const mid = clean(mail.messageId);
-  const hash = await crypto.subtle.digest('SHA-256', mid ? new TextEncoder().encode(mid) : bytes);
+  // Not the Message-ID alone, two different mails may carry the same. And not the bytes, mail programs write notes into the head.
+  const sign = [mid, mail.date, mail.from, mail.subject, mail.text, mail.html, (mail.attachments || []).map((a) => [a.filename, a.content])];
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(sign)));
   const id = [...new Uint8Array(hash)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
   const key = keyOf(account, id);
   const first = (mail.references || mail.inReplyTo || '').match(/<[^<>\s]+>/)?.[0];
-  const text = mail.text || PostalMime.htmlToText?.(mail.html || '') || (mail.html || '').replace(/<(style|script)[\s\S]*?<\/\1>|<[^>]+>/gi, ' ');
+  // In pieces, a single pattern over all of it takes minutes when a mail is made to be slow.
+  const text = mail.text || (mail.html || '').split(/<(?:style|script)\b/i).map((s, i) => (i ? s.replace(/^[^]*?<\/(?:style|script)\s*>/i, ' ') : s)).join(' ').replace(/<[^<>]*>/g, ' ');
+  const shown = new Set([...(mail.html || '').matchAll(/cid:([^"'\s>)]+)/gi)].map((x) => cidOf(x[1])));
   const files = (mail.attachments || []).map((a, i) => ({
     id: String(i),
     name: clean(a.filename) || 'Anhang ' + (i + 1),
     type: a.mimeType || 'application/octet-stream',
     size: Math.floor((a.content.length * 3) / 4),
-    inline: a.disposition === 'inline' || !!a.related,
+    // What the sender calls "inline" counts only if the text really shows it, otherwise nobody would hear of the file.
+    inline: /^image\//i.test(a.mimeType) && shown.has((a.contentId || '').replace(/^<|>$/g, '')),
     cid: (a.contentId || '').replace(/^<|>$/g, ''),
     kind: 'file',
     data: a.content,
@@ -76,7 +81,7 @@ export async function readMessage(bytes, account, folder) {
       importance: /high|^1/i.test(header('importance') || header('x-priority')) ? 'high' : 'normal',
       categories: [],
       files: files.some((f) => !f.inline),
-      preview: text.replace(/\s+/g, ' ').trim().slice(0, 255),
+      preview: clean(text.slice(0, 20000)).replace(/\s+/g, ' ').slice(0, 255),
     },
     body: {
       key,

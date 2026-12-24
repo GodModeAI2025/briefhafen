@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setup, day, NOW, recipient } from './helpers.mjs';
-import { createGraph } from '../src/mail/probe.js';
+import { createGraph, probeFetch } from '../src/mail/probe.js';
+import { createClient } from '../src/mail/graph.js';
+import { createSync } from '../src/mail/sync.js';
 
 const mail = (subject, n = 1, more = {}) => ({ subject, from: recipient('ole@werft.example', 'Ole'), receivedDateTime: day(n), body: { contentType: 'html', content: '<p>' + subject + '</p>' }, ...more });
 
@@ -240,4 +242,227 @@ test('Inhalt mit eingebettetem Bild, Suche auf dem Server', async () => {
   assert.equal(new URL(s.graph.log.at(-1).url).searchParams.get('$search'), '"ural  OR  x"', 'Anführungszeichen brechen nicht aus');
   assert.equal((await s.sync.search('uralt'))[0].subject, 'Uralt');
   assert.equal(s.by('Uralt'), undefined);
+});
+
+test('Ein Entwurf wird woanders geändert oder gesendet: der alte Text bleibt nicht hier liegen', async () => {
+  const s = await setup();
+  const m = s.graph.deliver({ subject: 'Entwurf', isDraft: true, receivedDateTime: day(1), body: { contentType: 'html', content: 'alt' } }, 'drafts');
+  await s.run();
+  assert.equal((await s.sync.body(s.by('Entwurf'))).html, 'alt');
+  s.graph.patch(m, { body: { contentType: 'html', content: 'neu' } });
+  await s.run();
+  assert.equal((await s.sync.body(s.by('Entwurf'))).html, 'neu');
+});
+
+test('Anderer Zeitraum: länger holt Älteres nach, kürzer räumt es hier weg', async () => {
+  const s = await setup();
+  for (const n of [1, 60, 200]) s.graph.deliver({ subject: 'vor ' + n, receivedDateTime: day(n) });
+  await s.run();
+  const here = () => s.inFolder('inbox').map((m) => m.subject).sort();
+  assert.deepEqual(here(), ['vor 1', 'vor 60']);
+  await s.model.set('days', 365);
+  await s.run();
+  assert.deepEqual(here(), ['vor 1', 'vor 200', 'vor 60']);
+  await s.model.set('days', 30);
+  await s.run();
+  assert.deepEqual(here(), ['vor 1']);
+  assert.equal(s.graph.all().length, 3, 'auf dem Server bleibt alles');
+});
+
+test('Verschieben in einen Ordner, den es nicht mehr gibt: die Nachricht liegt wieder am alten Platz, und es wird gesagt', async () => {
+  const s = await setup();
+  const id = s.graph.addFolder('Projekte');
+  const m = s.graph.deliver(mail('Vertrag'));
+  await s.run();
+  await s.client.call('DELETE', '/me/mailFolders/' + id);
+  await s.actions.toFolder([s.by('Vertrag')], s.model.get('folders', 'konto|' + id));
+  // Without a net in between nothing may get lost either.
+  s.graph.fail({ match: /GET .*messages\/I/, offline: true, times: 3 });
+  await assert.rejects(s.run(), { kind: 'offline' });
+  await s.run();
+  assert.equal(s.by('Vertrag')?.folder, s.role('inbox'));
+  assert.match(s.notes.at(-1).text, /Ordner.* gibt es nicht mehr/);
+  assert.equal(s.model.all('ops').length, 0);
+  // Deleted for good elsewhere, then "undo" here.
+  await s.sync.body(s.by('Vertrag'));
+  s.graph.purge(m);
+  await s.actions.toRole([s.by('Vertrag')], 'archive');
+  await s.run();
+  assert.equal(s.by('Vertrag'), undefined);
+  assert.deepEqual(await s.store.all('bodies'), [], 'auch der Text ist weg');
+  assert.match(s.notes.at(-1).text, /Nachricht gibt es .* nicht mehr/);
+});
+
+test('Aufräumen nach einem unklaren Versand löscht nur den eigenen Stand, nie Gesendetes oder anderswo Geändertes', async () => {
+  const s = await setup();
+  const [sent, left, phone] = ['Hinaus', 'Liegen geblieben', 'Weitergeschrieben'].map((subject) => s.graph.deliver({ subject, isDraft: true, toRecipients: [recipient('ole@werft.example')] }, 'drafts'));
+  await s.run();
+  await s.client.call('POST', '/me/messages/' + sent.key + '/send');
+  await s.model.commit({ ops: { put: [sent, left, phone].map((m, i) => ({ key: 'o' + i, account: 'konto', message: m.key, seen: m.changeKey, at: NOW, order: i, kind: 'purge', unsent: true })) } });
+  s.graph.patch(phone, { subject: 'Vom Telefon' });
+  await s.run();
+  assert.equal(s.model.all('ops').length, 0);
+  assert.equal(s.graph.message(sent.key).parentFolderId, s.role('sentitems'));
+  assert.equal(s.graph.message(left.key).parentFolderId, 'purged');
+  assert.equal(phone.parentFolderId, s.role('drafts'));
+});
+
+test('Ein großer Ordner macht nach jeder Seite Platz und geht beim nächsten Lauf weiter', async () => {
+  const s = await setup();
+  const big = s.graph.addFolder('Groß');
+  const small = s.graph.addFolder('Klein');
+  for (let i = 0; i < 230; i++) s.graph.deliver(mail('G' + i, 1 + i / 10), big);
+  for (let i = 0; i < 120; i++) s.graph.deliver(mail('P' + i, 1 + i / 10));
+  s.graph.deliver(mail('K'), small);
+  const pages = (id) => s.graph.log.filter((l) => l.url.includes(s.graph.folder(id).id + '/messages/delta')).length;
+  const here = (id) => s.model.all('messages').filter((m) => m.folder === s.graph.folder(id).id).length;
+  // Somebody wants something all the time: one page per run, and the outbox gets its turn before each.
+  let turns = 0;
+  const outbox = async () => void turns++;
+  assert.equal(await s.run({ rest: () => false, outbox }), false);
+  assert.deepEqual([pages('inbox'), here('inbox')], [1, 50], 'auch der Posteingang macht Platz');
+  assert.equal(await s.run({ rest: () => false, outbox }), false);
+  assert.equal(here('inbox'), 100, 'jeder Lauf kommt voran');
+  // What was clicked comes first.
+  await s.run({ quick: true, open: [big], rest: () => false, outbox });
+  assert.deepEqual([here(big), here('inbox')], [50, 100]);
+  assert.equal(turns, 3);
+  assert.equal(await s.run({ outbox }), true, 'ohne Störung läuft er zu Ende und sagt es');
+  assert.deepEqual([here(big), here('inbox'), here(small)], [230, 120, 1]);
+  assert.equal(pages(big), 5, 'keine Seite kam zweimal');
+});
+
+test('Der Rückweg sagt, wie viele Nachrichten wirklich zurückkamen', async () => {
+  const s = await setup();
+  const [a, b] = ['A', 'B'].map((n) => s.graph.deliver(mail(n)));
+  await s.run();
+  const two = () => [s.by('A'), s.by('B')];
+  const read = await s.actions.patch(two(), { read: true });
+  const gone = await s.actions.toRole(two(), 'deleteditems');
+  await s.run();
+  s.graph.purge(a);
+  await s.run();
+  assert.deepEqual([gone.n, await gone(), await read()], [2, 1, 1]);
+  await s.run();
+  const last = await s.actions.toRole([s.by('B')], 'deleteditems');
+  await s.run();
+  s.graph.purge(b);
+  await s.run();
+  assert.equal(await last(), 0);
+});
+
+test('Alle Texte eines Postfachs löschen, auch ohne ihre Nachrichten, und nur seine', async () => {
+  const s = await setup();
+  await s.model.commit({ bodies: { put: ['konto|a', 'konto|b', 'konto2|a'].map((key) => ({ key })) } });
+  await s.model.commit({ bodies: { under: 'konto|' } });
+  assert.deepEqual((await s.store.all('bodies')).map((b) => b.key), ['konto2|a']);
+});
+
+test('Uhr ging vor: nach dem Zurückstellen wird der Zeitraum neu gelesen', async () => {
+  const s = await setup();
+  for (const n of [1, 60]) s.graph.deliver(mail('vor ' + n, n));
+  const ahead = createSync({ model: s.model, account: s.account, client: s.client, now: () => NOW + 365 * 864e5 });
+  await ahead.run();
+  assert.equal(s.inFolder('inbox').length, 0);
+  await s.run();
+  assert.equal(s.inFolder('inbox').length, 2);
+  const before = s.graph.log.length;
+  await s.run();
+  assert.ok(!s.graph.log.slice(before).some((l) => l.url.includes('filter')), 'danach nicht jedes Mal');
+});
+
+test('Alle Ordner werden geladen, die wichtigen zuerst, danach nur noch die mit anderen Zahlen', async () => {
+  const s = await setup();
+  const [a, b] = ['Akten', 'Bootshaus'].map((n) => s.graph.addFolder(n));
+  s.graph.deliver(mail('A'), a);
+  s.graph.deliver(mail('B'), b);
+  await s.run();
+  assert.ok(s.by('A') && s.by('B'));
+  const reads = () => s.graph.log.filter((l) => /messages\/delta/.test(l.url)).map((l) => /mailFolders\/([^/]+)/.exec(l.url)[1]);
+  assert.deepEqual(reads().slice(0, 3).map((id) => s.model.get('folders', 'konto|' + id).role), ['inbox', 'drafts', 'sentitems']);
+  s.graph.deliver(mail('B2'), b);
+  s.graph.log.length = 0;
+  await s.run();
+  assert.ok(s.by('B2'));
+  assert.ok(!reads().includes(a) && reads().length === 4);
+  // Somebody wants something all the time: one of the others per run, so that they get their turn as well.
+  s.graph.deliver(mail('A2'), a);
+  s.graph.deliver(mail('B3'), b);
+  const busy = { rest: () => false };
+  assert.equal(await s.run(busy), false);
+  assert.deepEqual([!!s.by('A2'), !!s.by('B3')], [true, false]);
+  await s.run(busy);
+  assert.ok(s.by('B3'));
+  assert.equal(await s.run(busy), true);
+});
+
+test('Anhänge, die Microsoft als eingebettet führt, kommen auch ohne Bild im Text mit', async () => {
+  const s = await setup();
+  s.graph.deliver(mail('Vertrag', 1, { attachments: [{ name: 'Vertrag.pdf', isInline: true, contentBytes: 'QQ==' }] }));
+  await s.run();
+  assert.equal(s.by('Vertrag').files, false);
+  assert.deepEqual((await s.sync.body(s.by('Vertrag'))).files.map((f) => f.name), ['Vertrag.pdf']);
+});
+
+test('Zeichen, die die Schreibrichtung drehen, kommen nicht in den Bestand', async () => {
+  const s = await setup();
+  s.graph.deliver(mail('Rechnung\u202efdp', 1, { from: recipient('ole@werft.example', 'O\u202ele\u200b'), attachments: [{ name: 'Rechnung\u202efdp.exe', contentBytes: 'QQ==' }] }));
+  await s.run();
+  const m = s.by('Rechnungfdp');
+  assert.equal(m.from.name, 'Ole');
+  assert.equal((await s.sync.body(m)).files[0].name, 'Rechnungfdp.exe');
+});
+
+// A mailbox that is slowed down. act() happens while the program waits.
+function slow(s, act) {
+  let t = NOW;
+  const client = createClient({ fetch: probeFetch(s.graph), token: async () => 'gut', now: () => t, sleep: async (ms) => { t += ms; await act(); } });
+  return createSync({ model: s.model, account: s.account, client, now: () => t });
+}
+test('Während das Aufräumen warten muss, schreibt jemand am Telefon weiter: dann bleibt die Kopie liegen', async () => {
+  // Slowed down either while clearing away or while looking at the second copy.
+  for (const match of [/batch/, /\/messages\/[^/]+\?/]) {
+    const s = await setup();
+    const all = [1, 2].map((n) => s.graph.deliver({ subject: 'Alt ' + n, isDraft: true }, 'drafts'));
+    await s.model.commit({ ops: { put: all.map((m, i) => ({ key: 'o' + i, account: 'konto', message: m.key, seen: m.changeKey, at: NOW, order: i, kind: 'purge', unsent: true })) } });
+    s.graph.fail({ match, after: match.test('batch') ? 0 : 1, status: 429, headers: { 'Retry-After': '60' } });
+    const sync = slow(s, () => all[0].isDraft && all[0].subject === 'Alt 1' && all[0].parentFolderId !== 'purged' && s.graph.patch(all[0], { subject: 'Vom Telefon' }));
+    for (let i = 0; i < 2; i++) await sync.push().catch((e) => assert.equal(e.kind, 'busy'));
+    assert.equal(s.model.all('ops').length, 0);
+    assert.equal(all[1].parentFolderId, 'purged');
+    assert.ok(all[0].subject === 'Alt 1' || all[0].parentFolderId !== 'purged', String(match));
+  }
+});
+
+test('Was in einen halb geladenen Ordner kommt, ist danach auch hier, und nichts verschwindet zwischendurch', async () => {
+  for (const how of ['hier verschoben', 'dort verschoben', 'angekommen']) {
+    const s = await setup();
+    const big = s.graph.addFolder('Lager');
+    for (let i = 0; i < 160; i++) s.graph.deliver(mail('G' + i, 1 + i / 10, { isRead: true }), big);
+    const vertrag = s.graph.deliver(mail('Vertrag', 0.5, { isRead: true }));
+    // The first run gives way after a page of the large folder, the second reads it to the end.
+    assert.equal(await s.run({ rest: () => !s.model.all('messages').some((m) => m.folder === big) }), false);
+    if (how === 'hier verschoben') await s.actions.toFolder([s.by('Vertrag')], s.model.get('folders', 'konto|' + big));
+    if (how === 'dort verschoben') s.graph.move(vertrag, big);
+    if (how === 'angekommen') s.graph.deliver(mail('Neu', 0.1, { isRead: true }), big);
+    const name = how === 'angekommen' ? 'Neu' : 'Vertrag';
+    assert.equal(await s.run(), true);
+    assert.equal(s.by(name)?.folder, big, how + ', verschwunden');
+    await s.run();
+    assert.equal(s.by(name)?.folder, big, how);
+    assert.equal(s.model.all('messages').filter((m) => m.folder === big).length, 161);
+  }
+});
+
+test('Der Kopf eines Entwurfs kommt mit seinem Text, nicht aus der Liste von vorhin', async () => {
+  const s = await setup();
+  const m = s.graph.deliver({ subject: 'Angebot', isDraft: true, toRecipients: [recipient('ole@werft.example')], body: { contentType: 'html', content: 'Alt' } }, 'drafts');
+  s.graph.deliver(mail('Post'));
+  await s.run();
+  s.graph.patch(m, { subject: 'Angebot 2', body: { contentType: 'html', content: 'Neu' }, toRecipients: [recipient('jan@werft.example', 'Jan')], ccRecipients: [recipient('ida@werft.example')], importance: 'high' });
+  const { html, version, head } = await s.sync.body(s.by('Angebot'));
+  assert.deepEqual([html, version], ['Neu', m.changeKey]);
+  assert.deepEqual(head, { subject: 'Angebot 2', to: [{ name: 'Jan', address: 'jan@werft.example' }], cc: [{ name: 'ida@werft.example', address: 'ida@werft.example' }], importance: 'high' });
+  const post = await s.sync.body(s.by('Post'));
+  assert.ok(!post.head && !post.words, 'bei gewöhnlicher Post stünde der Text sonst doppelt im Bestand');
 });

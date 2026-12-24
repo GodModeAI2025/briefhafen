@@ -77,6 +77,9 @@ async function exchange(account, fields, fetch) {
   } catch {
     throw Object.assign(Error('Die Anmeldung bei Microsoft ist nicht erreichbar.'), { kind: 'offline' });
   }
+  // Trouble at Microsoft says nothing about this sign-in, it must not cost it.
+  if (res.status === 429 || res.status >= 500 || ['temporarily_unavailable', 'server_error'].includes(data.error))
+    throw Object.assign(Error('Die Anmeldung bei Microsoft antwortet gerade nicht.' + (fields.code ? ' Bitte noch einmal verbinden.' : '')), { kind: 'offline' });
   if (!res.ok || !data.access_token) throw new LoginError(explain(data.error, data.error_description));
   return data;
 }

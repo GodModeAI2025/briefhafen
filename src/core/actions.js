@@ -10,11 +10,13 @@ export function createActions(model, { wake = () => {}, now = () => Date.now() }
   // The list may hold copies from before the last sync, the model has the current ones.
   const fresh = (list) => list.map((m) => model.get('messages', m.key)).filter(Boolean);
 
+  // The way back, with the number of messages that really changed. Going it tells how many of them came back.
+  const counted = (list, back) => Object.assign(back, { n: list.length });
   async function patch(list, local) {
     const before = fresh(list).filter((m) => Object.entries(local).some(([k, v]) => JSON.stringify(m[k]) !== JSON.stringify(v)));
     if (!before.length) return null;
     await write(before.map((m) => [m, local]));
-    return () => write(before.map((m) => [m, Object.fromEntries(Object.keys(local).map((k) => [k, m[k]]))]));
+    return counted(before, () => write(before.map((m) => [m, Object.fromEntries(Object.keys(local).map((k) => [k, m[k]]))])));
   }
   async function write(pairs) {
     const put = [];
@@ -36,9 +38,10 @@ export function createActions(model, { wake = () => {}, now = () => Date.now() }
           }),
         );
     }
-    if (!put.length) return;
+    if (!put.length) return 0;
     await model.commit({ messages: { put }, ...(ops.length ? { ops: { put: ops } } : {}) });
     wake();
+    return put.length;
   }
 
   async function move(list, target) {
@@ -53,12 +56,13 @@ export function createActions(model, { wake = () => {}, now = () => Date.now() }
         put.push({ ...m, folder });
         if (graph(m)) ops.push(op(m, { kind: 'move', folder }));
       }
-      if (!put.length) return;
+      if (!put.length) return 0;
       await model.commit({ messages: { put }, ...(ops.length ? { ops: { put: ops } } : {}) });
       wake();
+      return put.length;
     };
     await go(before.map((m) => [m, target(m).id]));
-    return () => go(before.map((m) => [m, m.folder]));
+    return counted(before, () => go(before.map((m) => [m, m.folder])));
   }
   const toFolder = (list, folder) => move(list, (m) => (m.account === folder.account ? folder : null));
   const toRole = (list, name) => move(list, (m) => model.role(m.account, name));
