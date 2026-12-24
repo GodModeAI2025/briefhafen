@@ -101,8 +101,8 @@ export function createAccounts(app) {
       ? 'Die geöffneten Mails verschwinden aus diesem Browser. Deine Dateien auf der Platte bleiben, wie sie sind.'
       : 'Gelöscht wird nur die Kopie in diesem Browser. Das Postfach bei Microsoft bleibt, wie es ist.';
     if (!(await ask(`„${account.name}“ entfernen?`, text + (lost.length ? ' Verloren gehen dabei: ' + lost.join(', ') + '.' : ''), 'Entfernen', { danger: true }))) return false;
-    // Without a token a running sync stops at its next request and hands over the lock.
-    if (!app.trial) forget(account);
+    // Without a token a running sync stops at its next request and hands over the lock, one in another tab after the page it is reading.
+    if (!app.trial) forget(account), app.calls.postMessage(account.key);
     await app.alone(account.key, async () => {
       const keys = (t) => ({ del: mine(t).map((x) => x.key) });
       // Only what is known here gets deleted, and another tab may store more until the mailbox is gone. The second time finds that, and after it nothing can come.

@@ -48,8 +48,8 @@ const STOP = /(?<=[^\0-\x7f！-～])[．﹒](?=[^\0-\x7f！-～])/gu;
 const FILE = /\.(pdf|docx?|xlsx?|pptx?|odt|txt|csv|ics|eml|jpe?g|png|heic|json|js|html|css|php|xml)$/i;
 // The same, but also the ends of real domains, so only when nothing follows.
 const FILE_TOO = /\.(md|py|sh|zip)$/i;
-// What stands behind "https://" or "www." claims to be an address, readable or not. Up to the first sign that no address has.
-const CLAIM = /(?:https?: ?[/\\\u2044\u2215\u29f8][/\\\u2044\u2215\u29f8 ]*|(?<![\p{L}\p{N}@.-])www\.)((?:[^\s/\\\u2044\u2215\u29f8?#()[\]<>"',;!|«»„“”‘’→。]|。(?=[a-z\d]))*)/giu;
+// What stands behind "https://" or "www." claims to be an address, readable or not. Up to the first sign that no address has. What follows as path or query belongs to it, even when it holds another address.
+const CLAIM = /(?:https?: ?[/\\\u2044\u2215\u29f8][/\\\u2044\u2215\u29f8 ]*|(?<![\p{L}\p{N}@.-])www\.)((?:[^\s/\\\u2044\u2215\u29f8?#()[\]<>"',;!|«»„“”‘’→。]|。(?=[a-z\d]))*)(?:[/?#]\S*)?/giu;
 const line = (text) => bare(text).replace(/\s+/g, ' ').trim().slice(0, 5000);
 // The text names one address, the link leads to another.
 export function linkLies(text, href) {

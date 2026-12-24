@@ -92,7 +92,9 @@ export function createSync({ model, account, client, now = () => Date.now(), not
         else if (['refused', 'right', 'large', 'stale', 'gone'].includes(error.kind)) rejected.push({ op: part[i], error });
         else stop ||= error;
       });
-      await model.commit({ ops: { del: done } });
+      // The read may have passed over their removal, because a change was waiting.
+      const lost = { del: part.filter((o, i) => o.kind !== 'move' && answers[i].error?.kind === 'gone').map((o) => keyOf(id, o.message)) };
+      await model.commit({ ops: { del: done }, ...(lost.del.length ? { messages: lost, bodies: lost } : {}) });
       for (const { op, error } of rejected) {
         await restore(op, error);
         await model.commit({ ops: { del: [op.key] } });

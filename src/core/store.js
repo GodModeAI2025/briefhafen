@@ -5,6 +5,21 @@ export const TABLES = ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'o
 // What belongs to a mailbox and goes with it.
 const OWNED = ['folders', 'messages', 'bodies', 'drafts', 'ops'];
 
+// Files of a draft lie in the database as bytes: WebKit loses Blobs that are read from it and written back.
+// shortcut: every reading of the drafts takes their files into memory, every saving writes them again. Give files records of their own once many large ones wait at a time.
+const BYTES = new WeakMap();
+export const fileOf = (bytes, type) => {
+  const blob = new Blob([bytes], { type });
+  BYTES.set(blob, bytes);
+  return blob;
+};
+const each = (x, f) => {
+  const lists = ['files', 'extra'].filter((k) => Array.isArray(x?.[k]));
+  return lists.length ? { ...x, ...Object.fromEntries(lists.map((k) => [k, x[k].map(f)])) } : x;
+};
+const pack = (x) => each(x, (f) => (BYTES.has(f.blob) ? { ...f, blob: { bytes: BYTES.get(f.blob), type: f.blob.type } } : f));
+const unpack = (x) => each(x, (f) => (f.blob && !(f.blob instanceof Blob) ? { ...f, blob: fileOf(f.blob.bytes, f.blob.type) } : f));
+
 export function memoryStore() {
   const data = Object.fromEntries(TABLES.map((t) => [t, new Map()]));
   return {
@@ -62,8 +77,8 @@ export async function browserStore(name = 'briefhafen') {
   };
   return {
     kind: 'indexeddb',
-    all: (t) => wait(db.transaction(t).objectStore(t).getAll()),
-    get: (t, key) => wait(db.transaction(t).objectStore(t).get(key)),
+    all: async (t) => (await wait(db.transaction(t).objectStore(t).getAll())).map(unpack),
+    get: async (t, key) => unpack(await wait(db.transaction(t).objectStore(t).get(key))),
     write: async (changes) => {
       const names = Object.keys(changes);
       if (!names.length) return;
@@ -71,7 +86,7 @@ export async function browserStore(name = 'briefhafen') {
       const end = done(tx);
       try {
         // First what may carry files. If WebKit refuses one after another request of the same step went through, the transaction stays open for good and all later ones wait for it.
-        for (const [t, { put = [] }] of Object.entries(changes)) for (const x of put) tx.objectStore(t).put(x);
+        for (const [t, { put = [] }] of Object.entries(changes)) for (const x of put) tx.objectStore(t).put(pack(x));
         for (const [t, { put = [], del = [], under }] of Object.entries(changes)) {
           if (under) tx.objectStore(t).delete(IDBKeyRange.bound(under, under + '\uffff'));
           const kept = new Set(put.map((x) => x.key));
@@ -92,9 +107,9 @@ export async function browserStore(name = 'briefhafen') {
       const s = tx.objectStore(t);
       let next;
       s.get(key).onsuccess = (e) => {
-        next = f(e.target.result);
+        next = f(unpack(e.target.result));
         if (!next) return;
-        s.put(next);
+        s.put(pack(next));
         orphaned(tx, t, [next], () => (next = undefined));
       };
       await end;

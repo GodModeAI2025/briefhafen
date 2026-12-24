@@ -45,7 +45,7 @@ Geladen werden Absender, Betreff und die ersten Worte der letzten 90 Tage, wahlw
 - Es gibt keine Statistik und keine Fehlerberichte.
 - Dein Kennwort sieht Briefhafen nie. Der Schlüssel, den Microsoft nach der Anmeldung ausstellt, liegt im Tab und verschwindet mit ihm.
 - Browser räumen auf. Safari löscht die Daten einer Webseite, die sieben Tage nicht benutzt wurde, andere bei knappem Platz. Post, die bei Microsoft liegt, kommt beim nächsten Abgleich wieder, ein nicht gesendeter Entwurf nicht.
-- In einem privaten Fenster ist nach dem Schließen alles weg. Safari kann dort außerdem keine Anhänge sichern, Briefhafen sagt das dann.
+- In einem privaten Fenster ist nach dem Schließen alles weg.
 - **Als Datei geöffnet ist deine Post schlecht geschützt.** Chrome, Edge und Safari geben allen Seiten, die du von der Platte öffnest, denselben Speicher. Eine Datei aus einem Anhang, die als Seite läuft, könnte dort alles lesen und löschen, was Briefhafen gesichert hat. Dazu muss sie nicht HTML heißen, in Safari reicht der Name einer Word-Datei. Firefox trennt das ab Werk. Mit `npm start` oder unter einer eigenen Adresse mit `https` gibt es das Problem nicht.
 - Die Datei auf der Platte und die Seite unter einer Webadresse haben getrennte Speicher.
 - „Alles Örtliche löschen“ in den Einstellungen räumt vollständig auf. Bei Microsoft ändert das nichts.

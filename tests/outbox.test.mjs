@@ -4,7 +4,7 @@ import { setup, day, draft, NOW, recipient } from './helpers.mjs';
 import { createGraph, probeFetch } from '../src/mail/probe.js';
 import { createClient } from '../src/mail/graph.js';
 import { createActions } from '../src/core/actions.js';
-import { parseAddresses, problems, extractImages, validAddress, createOutbox } from '../src/mail/outbox.js';
+import { parseAddresses, problems, extractImages, validAddress, createOutbox, NO_COPY } from '../src/mail/outbox.js';
 
 const put = (s, d) => s.model.commit({ drafts: { put: [d] } });
 const quiet = async (p) => p.catch((e) => { if (!e.kind) throw e; });
@@ -811,4 +811,66 @@ test('Am Telefon umgeschrieben und von dort gesendet: das zählt nicht als gesen
       await c.run();
       assert.deepEqual(s.graph.outbound.map((x) => [x.body.content, names(x).join()]), [['<p>Vom Telefon</p>', 'a.txt'], ['<p>Text</p>', 'a.txt']]);
     }
+});
+
+test('Datei vom Telefon nach einem Abriss, dann fehlt das Netz beim Aufteilen: sie geht nicht verloren', async () => {
+  const s = await setup();
+  const c = clocked(s);
+  const m = s.graph.deliver({ subject: 'Alt', isDraft: true, body: { contentType: 'html', content: '<p>Alt</p>' }, toRecipients: [recipient('ole@werft.example')], attachments: [{ name: 'plan.txt', contentBytes: 'QUFB' }] }, 'drafts');
+  await s.run();
+  const { version, words } = await s.sync.body(s.by('Alt'));
+  const had = m.attachments.map((a) => a.id);
+  await put(s, draft({ kind: 'edit', serverId: m.key, seen: version, words, had, files: [{ id: had[0], name: 'plan.txt', size: 3 }, fresh('neu.txt')] }));
+  let cut = /^PATCH .*\/me\/messages\/[^/?]+$/;
+  s.graph.fail({ match: { test: (what) => cut?.test(what) }, times: 99, offline: true });
+  await quiet(c.run());
+  await s.client.call('POST', '/me/messages/' + m.key + '/attachments', { body: { '@odata.type': '#microsoft.graph.fileAttachment', name: 'preise.xlsx', contentBytes: 'QUFB' } });
+  cut = /\$value$/;
+  c.pass(1);
+  await quiet(c.run());
+  cut = null;
+  // Taken back and sent again, as the button does it.
+  const [d] = s.model.all('drafts');
+  await s.model.commit({ drafts: { put: [{ ...d, ...NO_COPY, serverId: d.serverId, seen: d.seen, words: d.words, had: d.had, state: 'waiting', error: '' }] } });
+  c.pass(1);
+  await quiet(c.run());
+  assert.ok(names(m).includes('preise.xlsx'), 'im Postfach: ' + names(m));
+  assert.equal(s.graph.outbound.length, 0);
+  assert.ok(s.model.all('drafts').some((x) => /an einem anderen Gerät geändert/.test(x.error)));
+});
+test('Eine eigene Antwort, an der am Telefon nur das Kennzeichen gesetzt wurde, geht hinaus', async () => {
+  for (const [kind, inline, act, out] of [
+    ['reply', false, 'flag', 1],
+    ['forward', true, 'flag', 1],
+    ['forward', false, 'flag', 1],
+    ['reply', false, 'fremd.txt', 0],
+    // The name of a file of the original does not make it one: an answer brings none along.
+    ['reply', false, 'plan.pdf', 0],
+    ['forward', false, 'fremd.txt', 0],
+    ['forward', false, 'weg', 0],
+  ]) {
+    const s = await setup();
+    s.graph.deliver({ subject: 'Akte', receivedDateTime: day(1), attachments: [{ name: 'plan.pdf', isInline: inline, contentBytes: 'QQ==' }] });
+    await s.run();
+    const source = s.graph.all().find((x) => x.subject === 'Akte');
+    // What is called inline there may still be no picture of the text. The person then sees it as a file.
+    const origin = source.attachments.map(({ id, name, size }) => ({ id, name, size, inline: false }));
+    await put(s, draft({ kind, source: source.key, origin, files: kind === 'forward' ? origin.map(({ id, name, size }) => ({ id, name, size })) : [] }));
+    let done = false;
+    const { run } = createOutbox({
+      model: s.model, account: s.account, notify: () => {}, now: () => NOW, sleep: async () => {},
+      client: { ...s.client, call: async (method, path, o) => {
+        if (!done && method === 'GET' && /attachments\?/.test(path)) {
+          done = true;
+          const m = s.graph.all().find((x) => x.isDraft);
+          if (act === 'flag') s.graph.patch(m, { flag: { flagStatus: 'flagged' } });
+          else if (act === 'weg') await s.client.call('DELETE', '/me/messages/' + m.key + '/attachments/' + m.attachments[0].id);
+          else await s.client.call('POST', '/me/messages/' + m.key + '/attachments', { body: { '@odata.type': '#microsoft.graph.fileAttachment', name: act, contentBytes: 'QUFB' } });
+        }
+        return s.client.call(method, path, o);
+      } },
+    });
+    await s.sync.run({ outbox: run });
+    assert.equal(s.graph.outbound.length, out, [kind, inline, act, s.model.all('drafts')[0]?.error].join(', '));
+  }
 });

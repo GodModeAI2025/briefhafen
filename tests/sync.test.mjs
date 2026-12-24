@@ -466,3 +466,19 @@ test('Der Kopf eines Entwurfs kommt mit seinem Text, nicht aus der Liste von vor
   const post = await s.sync.body(s.by('Post'));
   assert.ok(!post.head && !post.words, 'bei gewöhnlicher Post stünde der Text sonst doppelt im Bestand');
 });
+
+test('Am Telefon endgültig gelöscht, während hier eine Änderung wartet: sie verschwindet auch hier', async () => {
+  const s = await setup();
+  const m = s.graph.deliver(mail('Rundbrief'));
+  s.graph.deliver(mail('Andere'));
+  await s.run();
+  await s.sync.body(s.by('Rundbrief'));
+  await s.actions.patch([s.by('Rundbrief')], { read: true });
+  s.graph.purge(m);
+  // The read marks it as gone, but passes over it because a change is waiting.
+  await s.sync.push();
+  assert.equal(s.by('Rundbrief'), undefined);
+  assert.equal(await s.store.get('bodies', 'konto|' + m.key), undefined);
+  assert.equal(s.model.all('ops').length, 0);
+  assert.ok(s.by('Andere'));
+});

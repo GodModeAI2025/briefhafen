@@ -150,3 +150,10 @@ test('Böswillig lange Eingaben halten nichts auf', async () => {
     assert.ok(ms < 1500, f + ' brauchte ' + Math.round(ms) + ' ms');
   }
 });
+
+test('Eine Adresse, in der eine andere steckt, ist keine Täuschung, solange der Link zur ersten führt', () => {
+  for (const url of ['https://web.archive.org/web/2020/https://bank.example/', 'https://proxy.uni.example/login?url=https://www.verlag.example/a', 'www.uebersetzer.example/#https://bank.example'])
+    assert.ok(!linkLies(url, url.replace(/^www/, 'https://www')), url);
+  assert.ok(linkLies('https://bank.example/konto?von=https://boese.test/', 'https://boese.test/'));
+  assert.ok(linkLies('https://boese.test/ https://bank.example/', 'https://boese.test/'));
+});

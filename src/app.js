@@ -720,7 +720,7 @@ function onKey(e) {
 document.addEventListener('keydown', onKey);
 
 // ---- drawing ----
-Object.assign(app, { unsafe, accounts, account, folder, places, count, message, roleOf, nameOf, folderIcon, own: addresses, scope, talk, body, engine, linked, alone, online, sync, syncOne, openFolder, openMessage, moveTo, adopt, unsaved, remember, queued, target, run, register, bar, entries, describe, attempt, go, back, onKey, notice, ALL, HIDDEN, MESSAGE_MENU });
+Object.assign(app, { unsafe, accounts, account, folder, places, count, message, roleOf, nameOf, folderIcon, own: addresses, scope, talk, body, engine, linked, alone, calls, online, sync, syncOne, openFolder, openMessage, moveTo, adopt, unsaved, remember, queued, target, run, register, bar, entries, describe, attempt, go, back, onKey, notice, ALL, HIDDEN, MESSAGE_MENU });
 const compose = (app.compose = createCompose(app, $('#compose')));
 const mailboxes = createAccounts(app);
 app.reconnect = mailboxes.connect;

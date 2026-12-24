@@ -1,6 +1,7 @@
 // Sends drafts. The rule above all others: never send twice.
 import { GraphError, DIRECT_LIMIT } from './graph.js';
 import { clean } from './check.js';
+import { fileOf } from '../core/store.js';
 
 export const LARGEST = 34 * 1024 * 1024;
 const wrap = (list) => list.map((r) => ({ emailAddress: { address: r.address, ...(r.name ? { name: r.name } : {}) } }));
@@ -122,7 +123,7 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
   };
   // The size Microsoft names is not that of the bytes, an upload needs the real one.
   const load = async (message, f) => {
-    const blob = new Blob([await client.call('GET', path(message) + '/attachments/' + encodeURIComponent(f.id) + '/$value', { raw: true, timeout: 300000 })], { type: f.type || 'application/octet-stream' });
+    const blob = fileOf(await client.call('GET', path(message) + '/attachments/' + encodeURIComponent(f.id) + '/$value', { raw: true, timeout: 300000 }), f.type || 'application/octet-stream');
     return { ...f, size: blob.size, blob };
   };
 
@@ -193,7 +194,8 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
     if (!d.kept) {
       if (foreign(d, there, seen)) return part(d, CHANGED);
       d = await plan(d, there, seen);
-    } else if (seen) d = await save(d, { seen });
+    // Not stored: whether that version is the known one is only settled once attach() has looked at its files.
+    } else if (seen) d = { ...d, seen };
     const files = [...pictures, ...(d.extra || []), ...d.files.filter((f) => f.blob)];
     // First what only adds. When somebody writes on the draft meanwhile, that version has lost nothing.
     d = await attach(d, files, there);
@@ -251,7 +253,10 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
     const list = (all, k) => all.map((a) => a[k]).sort().join('\n');
     if (seen === d.seen) return false;
     if (!d.own) return !d.had || list(there, 'id') !== [...d.had].sort().join('\n');
-    return list(there.filter((a) => !a.isInline), 'name') !== list((d.origin || []).filter((o) => !o.inline), 'name');
+    // An answer brings only the pictures of the text along. What Microsoft calls inline may be something else.
+    const all = d.kind === 'forward';
+    const brought = (d.origin || []).filter((o) => all || o.inline);
+    return there.some((a) => !a.isInline && !brought.some((o) => o.name === a.name)) || (all && brought.some((o) => !there.some((a) => a.name === o.name)));
   };
   // Which of the attachments there belong to it and which have to go. Decided once, while nobody else has put any there.
   async function plan(d, there, seen) {

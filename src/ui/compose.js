@@ -4,6 +4,7 @@ import { avatar, nameOfPerson } from './list.js';
 import { suggestions, answerTo, prefixed, fullDate } from './view.js';
 import { prepare, frameOf, forEditor, fromEditor, rasterUrl } from './frame.js';
 import { uid, keyOf } from '../core/model.js';
+import { fileOf } from '../core/store.js';
 import { parseAddresses, problems, validAddress, NO_COPY } from '../mail/outbox.js';
 import { safeLink, clean } from '../mail/check.js';
 
@@ -290,7 +291,7 @@ export function createCompose(app, root) {
       Object.assign(d, { kind, source: m.id, origin, files: kind === 'forward' ? origin.filter((f) => !f.inline).map(({ id, name, type, size }) => ({ id, name, type, size })) : [] });
     } else {
       const html = body.html === undefined ? lines(body.text || '') : forEditor(body.html, body.files);
-      if (kind === 'forward') d.files = body.files.filter((f) => !within(html, f)).map((f) => ({ id: uid(), name: f.name, type: f.type, size: f.size, blob: new Blob([bytes(f.data)], { type: f.type }) }));
+      if (kind === 'forward') d.files = body.files.filter((f) => !within(html, f)).map((f) => ({ id: uid(), name: f.name, type: f.type, size: f.size, blob: fileOf(bytes(f.data), f.type) }));
       d.html += EMPTY + cite(kind, m, html);
     }
     await write(d);
@@ -754,7 +755,7 @@ export function createCompose(app, root) {
       const data = await Promise.race([read, fresh[i].gone]);
       const { reading, gone, stop, ...row } = fresh[i];
       if (data === null) failed.push(`„${row.name}“`);
-      const done = data && { ...row, size: data.byteLength, blob: new Blob([data], { type: f.type }) };
+      const done = data && { ...row, size: data.byteLength, blob: fileOf(data, f.type) };
       o.files = o.files.map((x) => (x === fresh[i] ? done : x)).filter(Boolean);
       fresh[i] = done;
       if (open === o) o.drawFiles();
@@ -767,13 +768,13 @@ export function createCompose(app, root) {
     changed();
     try {
       await save();
-    } catch (e) {
+    } catch {
       // The text must stay savable, so files the browser refuses are taken out again.
       o.files = o.files.filter((f) => !fresh.includes(f));
       o.drawFiles();
       changed();
       await save().catch(() => {});
-      throw Error((fresh.filter(Boolean).length === 1 ? 'Der Anhang ließ sich' : 'Die Anhänge ließen sich') + ' nicht sichern. ' + (/Blob/.test(e.message) ? 'In einem privaten Fenster erlaubt dieser Browser das nicht.' : 'Vielleicht ist der Speicher des Browsers voll.'));
+      throw Error((fresh.filter(Boolean).length === 1 ? 'Der Anhang ließ sich' : 'Die Anhänge ließen sich') + ' nicht sichern. Vielleicht ist der Speicher des Browsers voll.');
     }
     o.asked = o.busy ? delay(o) : problems(o.collect()).filter((t) => /Anhänge/.test(t));
     says();
