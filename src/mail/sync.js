@@ -1,6 +1,7 @@
 // Keeps one Microsoft mailbox and the local copy in step.
 // Order of a run: own changes up, outbox, folder list, then the changes of each folder down.
 import { ROLES, keyOf, uid } from '../core/model.js';
+import { REMOVE } from '../core/store.js';
 import { GraphError } from './graph.js';
 import { clean } from './check.js';
 import { words } from './outbox.js';
@@ -298,6 +299,18 @@ export function createSync({ model, account, client, now = () => Date.now(), not
     return page.value.map((x) => fromGraph(id, x));
   }
 
+  async function saveDraft(d, outbox) {
+    const same = (x) => x?.state === 'draft' && x.account === id && x.rev === d.rev && x.tab === d.tab;
+    if (!same(await model.store.get('drafts', d.key))) throw Error('Dieser Entwurf wurde in einem anderen Tab geändert.');
+    const copy = await outbox.keep(d);
+    const m = await client.call('GET', '/me/messages/' + encodeURIComponent(copy.serverId) + '?$select=' + FIELDS + ',changeKey,body,bccRecipients');
+    if (!m.isDraft || !m.changeKey || m.id !== copy.serverId || m.changeKey !== copy.seen || words(m) !== copy.words)
+      throw Error('Microsoft hat die aktuelle Fassung nicht bestätigt.');
+    const head = fromGraph(id, m);
+    await model.commit({ messages: { put: [head] }, bodies: { del: [head.key] } });
+    // A newer local version still belongs to its author, even when it appeared during the last request.
+    return !!(await model.change('drafts', d.key, (x) => same(x) && REMOVE));
+  }
   async function body(message) {
     const cached = await model.store.get('bodies', message.key);
     if (cached) return cached;
@@ -366,5 +379,5 @@ export function createSync({ model, account, client, now = () => Date.now(), not
     return true;
   }
 
-  return { run, push, folders, folder, older, search, body, download, source, client };
+  return { run, push, folders, folder, older, search, body, saveDraft, download, source, client };
 }

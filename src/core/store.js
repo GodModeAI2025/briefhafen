@@ -6,6 +6,8 @@ export const TABLES = ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'o
   'calendars', 'events', 'contacts', 'lists', 'tasks', 'notes', 'onenote', 'jobs'];
 // What belongs to a mailbox and goes with it. Everything that takes a mailbox away reads it from here.
 export const OWNED = TABLES.filter((t) => !['accounts', 'settings'].includes(t));
+// A conditional deletion in the same transaction as the version check.
+export const REMOVE = Symbol();
 
 // Files of a draft lie in the database as bytes: WebKit loses Blobs that are read from it and written back.
 // shortcut: every reading of the drafts takes their files into memory, every saving writes them again. Give files records of their own once many large ones wait at a time.
@@ -38,7 +40,8 @@ export function memoryStore() {
     },
     change: async (t, key, f) => {
       const next = f(structuredClone(data[t].get(key)));
-      if (next) data[t].set(key, structuredClone(next));
+      if (next === REMOVE) data[t].delete(key);
+      else if (next) data[t].set(key, structuredClone(next));
       return next;
     },
     clear: async () => TABLES.forEach((t) => data[t].clear()),
@@ -114,6 +117,7 @@ export async function browserStore(name = 'briefhafen', patience = 10000) {
       s.get(key).onsuccess = (e) => {
         next = f(unpack(e.target.result));
         if (!next) return;
+        if (next === REMOVE) return s.delete(key);
         s.put(pack(next));
         orphaned(tx, t, [next], () => (next = undefined));
       };

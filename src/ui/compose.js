@@ -138,7 +138,7 @@ export function createCompose(app, root) {
     const o = open;
     if (!o?.state) return;
     const time = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    o.state.textContent = o.holds.size ? 'Datei wird gelesen' : dirty() ? 'Wird gesichert' : !o.d.rev ? '' : forgets(o.model) ? 'Nur bis zum Schließen gemerkt' : 'Gesichert ' + (app.narrow.matches ? '' : 'um ') + time;
+    o.state.textContent = o.holds.size ? 'Datei wird gelesen' : dirty() ? 'Wird gesichert' : !o.d.rev ? '' : forgets(o.model) ? 'Nur bis zum Schließen gemerkt' : 'Lokal gesichert ' + (app.narrow.matches ? '' : 'um ') + time;
     o.state.dataset.saved = String(!dirty() && !!o.d.rev);
     complain(o.error ? [o.error + ' Der Text steht nur noch in diesem Fenster.'] : o.asked || []);
   }
@@ -382,9 +382,45 @@ export function createCompose(app, root) {
     });
     if (at && o === open) return send(at);
   }
+  const addresses = (d) => Object.fromEntries(Object.keys(PEOPLE).map((k) => [k, [...d[k], ...parseAddresses(d.rest[k])]]));
+  async function saveToMailbox() {
+    const o = open;
+    if (!o || o.busy || o.keeping) return;
+    const a = app.account(o.collect());
+    if (!a || !app.linked(a)) throw Error('Verbinde zuerst dieses Postfach. Der Entwurf bleibt hier.');
+    const done = await editDialog({
+      title: 'Entwurf im Postfach sichern?', wide: false, action: 'Im Postfach sichern',
+      body: [
+        h('p', {}, app.trial ? 'Das Probierpostfach bleibt in diesem Tab. Beim Schließen geht der Entwurf verloren.' :
+          'Text, Adressen und Anhänge werden in „Entwürfe“ bei ' + a.address + ' gespeichert. Du kannst dort auf einem anderen Gerät weiterschreiben.'),
+        a.sharedBy && h('p', {}, 'Andere Personen mit Zugriff auf das gemeinsame Postfach können auch diesen Entwurf lesen und bearbeiten.'),
+        h('p', {}, 'Die Nachricht wird dabei nicht gesendet.'),
+      ],
+      run: async () => {
+        await settled(o);
+        if (open !== o || o.busy || o.collect().account !== a.key) throw Error('Der Entwurf ist nicht mehr hier geöffnet.');
+        o.keeping = true;
+        try {
+          if (!(await turn(o, () => put(o))) || open !== o) throw Error('Der Entwurf hat sich geändert. Bitte öffne ihn erneut.');
+          const d = { ...o.d, ...addresses(o.d), html: forEditor(o.d.html) };
+          const e = app.engine(d.account);
+          const removed = await app.alone(d.account, () => e.sync.saveDraft(d, e.outbox));
+          if (open === o) end(o);
+          const folder = o.model.role(d.account, 'drafts');
+          if (folder && app.model === o.model) app.openFolder(folder.key);
+          toast(removed ? 'Im Postfach gesichert.' : 'Im Postfach gesichert. Eine andere lokale Fassung bleibt erhalten.', null, 10);
+        } catch (error) {
+          throw Error(error.message + ' Nichts wurde gesendet. Prüfe vor einem neuen Versuch, ob schon eine Kopie im Postfach liegt.');
+        } finally {
+          o.keeping = false;
+        }
+      },
+    });
+    if (!done && open === o) o.focus();
+  }
   async function send(planned = 0) {
     const o = open;
-    if (!o) return;
+    if (!o || o.keeping) return;
     // Pressed again while it waits: now what stands there by now is meant.
     o.meant = meaning(o);
     o.asked = delay(o);
@@ -399,7 +435,7 @@ export function createCompose(app, root) {
       if (open !== o) return;
       same();
       const d = o.collect();
-      const all = Object.fromEntries(Object.keys(PEOPLE).map((k) => [k, [...d[k], ...parseAddresses(d.rest[k])]]));
+      const all = addresses(d);
       o.asked = problems({ ...d, ...all });
       complain(o.asked);
       if (o.asked.length) return void o.people.to.focus();
@@ -408,6 +444,9 @@ export function createCompose(app, root) {
         !d.files.length && MENTION.test(o.editor.innerText) && 'Im Text ist von einem Anhang die Rede, es hängt aber keiner an der Nachricht.',
       ].filter(Boolean);
       if (doubts.length && !(await ask('Trotzdem senden?', doubts.join(' '), 'Trotzdem senden'))) return;
+      const sender = app.account(d);
+      if (sender?.personal && !(await ask('Mit privatem Microsoft-Konto senden?', 'Die Zustellung mit privaten Microsoft-Konten ist noch nicht erprobt. Prüfe sie zunächst mit einer Testnachricht. Eine Annahme durch Microsoft bestätigt noch keinen Eingang beim Empfänger.', planned ? 'Versand planen' : 'Senden'))) return;
+      if (sender?.sharedBy && !(await ask('Über das gemeinsame Postfach senden?', 'Als Absender ist „' + sender.address + '“ gewählt. Exchange kann zusätzlich „' + sender.sharedBy + '“ als sendende Person anzeigen. Der Entwurf und die gesendete Post können für andere mit Zugriff sichtbar sein.', planned ? 'Versand planen' : 'Senden'))) return;
       const wait = o.model.setting('wait', 10);
       await save().catch(() => {});
       if (open === o) same();
@@ -481,12 +520,13 @@ export function createCompose(app, root) {
         iconButton('Dateien anhängen', 'paperclip', () => chooseFiles.click(), { class: 'attach' }),
         high,
         o.state,
+        iconButton('Im Postfach sichern', 'cloud-upload', () => app.attempt(saveToMailbox), { class: 'save-mail' }),
         iconButton('Entwurf verwerfen', 'trash-2', () => app.attempt(discard)),
         iconButton('Sichern und schließen', 'x', () => app.attempt(close), { class: 'shut' })),
       tools(() => choosePictures.click()),
       h('div', { class: 'sheet' }, h('div', { class: 'letter' },
         o.trouble,
-        from && row('from', 'Von', from),
+        from ? row('from', 'Von', from) : app.account(d)?.sharedBy && h('p', { class: 'soft' }, 'Von ' + app.account(d).address + ' · Freigegebenes Postfach'),
         row('to', 'An', o.people.to.element, more),
         copies,
         row('subject', 'Betreff', subject),
@@ -903,6 +943,6 @@ export function createCompose(app, root) {
     stray: () => open && !open.model.get('accounts', open.d.account) && end(open),
     active: () => !!open,
     // Closing the tab would lose something that even the copy in stash() does not hold.
-    unsafe: () => !!open && !app.trial && (forgets(open.model) ? dirty() : !!open.error || open.holds.size > 0),
+    unsafe: () => !!open && !app.trial && (!!open.keeping || (forgets(open.model) ? dirty() : !!open.error || open.holds.size > 0)),
   };
 }

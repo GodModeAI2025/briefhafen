@@ -3,7 +3,7 @@ import { h, icon, button, dialog, size } from './dom.js';
 import { avatar } from './list.js';
 import { manageFolders, manageRules, manageReplies } from './mailbox.js';
 
-export function createSettings(app, { turn, remove, wipe }) {
+export function createSettings(app, { turn, shared, remove, wipe }) {
   async function open() {
     const { model } = app;
     let error = null;
@@ -53,9 +53,12 @@ export function createSettings(app, { turn, remove, wipe }) {
           h('p', {}, h('b', {}, a.name), h('small', {}, a.kind === 'file' ? 'Geöffnete Maildateien' : a.address + (app.linked(a) ? ', verbunden' : ', nicht verbunden'))),
           a.kind === 'graph' && !app.linked(a) && button('Verbinden', null, () => attempt(() => app.reconnect(a)), { 'aria-label': a.name + ' verbinden' }),
           !app.trial && button('Entfernen', null, () => attempt(async () => (await remove(a)) && (draw(), (boxes.querySelector('button') || boxes.closest('dialog').querySelector('button')).focus())), { 'aria-label': a.name + ' entfernen' })),
+        a.sharedBy && h('small', {}, 'Freigegebenes Postfach. Angemeldet über ' + a.sharedBy + '.'),
         a.kind === 'graph' && areas(a),
         a.kind === 'graph' && app.linked(a) && h('div', { class: 'inline-actions' },
           button('Ordner verwalten', 'folder', () => attempt(() => manageFolders(app, a))),
+          !app.trial && !a.personal && !a.sharedBy && a.identity && a.address &&
+            button('Freigegebenes Postfach öffnen', 'mail', () => attempt(() => shared(a))),
           app.isOn(a, 'mailbox') && [
             button('Posteingangsregeln', null, () => attempt(() => manageRules(app, a))),
             button('Automatische Antworten', null, () => attempt(() => manageReplies(app, a))),
@@ -73,7 +76,7 @@ export function createSettings(app, { turn, remove, wipe }) {
         part('Abgleich und Senden',
           choice('Nachrichten laden aus den letzten', 'days', 90, [[30, '30 Tagen'], [90, '90 Tagen'], [365, '365 Tagen']], { hint: 'Ältere bleiben bei Microsoft. Du findest sie über die Suche auf dem Server.', after: () => void app.sync() }),
           choice('Zeit zum Zurückholen nach dem Senden', 'wait', 10, [[0, 'Keine'], [5, '5 s'], [10, '10 s'], [30, '30 s']], { hint: 'So lange muss Briefhafen offen bleiben, damit die Nachricht hinausgeht.' })),
-        app.online().some((a) => app.isOn(a, 'calendar') || app.isOn(a, 'tasks')) && part('Termin- und Aufgabenerinnerungen', app.bells.options()),
+        part('Erinnerungen', app.bells.options()),
         part('Aussehen',
           choice('Farben', 'theme', '', [['', 'Wie das System'], ['light', 'Hell'], ['dark', 'Dunkel']]),
           choice('Zeilen der Liste', 'density', '', [['dense', 'Dicht'], ['', 'Normal'], ['airy', 'Luftig']])),

@@ -1,5 +1,5 @@
 // The mailbox in memory. Everything on screen reads from here, every change goes through commit().
-import { TABLES } from './store.js';
+import { REMOVE, TABLES } from './store.js';
 
 export const ROLES = {
   inbox: 'Posteingang',
@@ -45,7 +45,8 @@ export function createModel(store, { channel = null } = {}) {
     inTurn(async () => {
       const next = await store.change(t, key, f);
       if (!next) return void (await reload([t]));
-      data[t].set(key, next);
+      if (next === REMOVE) data[t].delete(key);
+      else data[t].set(key, next);
       channel?.postMessage([t]);
       tell([t]);
       return next;

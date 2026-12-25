@@ -19,12 +19,12 @@ export function parseAddresses(text) {
   }
   return out;
 }
-export function problems(d) {
+export function problems(d, sending = true) {
   const all = [...d.to, ...d.cc, ...d.bcc];
   const bad = all.filter((r) => !validAddress(r.address)).map((r) => r.address);
   const size = d.files.reduce((n, f) => n + f.size, 0);
   return [
-    ...(all.length ? [] : ['Es fehlt ein Empfänger.']),
+    ...(all.length || !sending ? [] : ['Es fehlt ein Empfänger.']),
     ...(bad.length ? ['Keine gültige Adresse: ' + bad.join(', ')] : []),
     ...(all.length > 500 ? ['Microsoft erlaubt höchstens 500 Empfänger je Nachricht.'] : []),
     ...(size > LARGEST ? ['Die Anhänge sind zusammen größer als 34 MB. So große Nachrichten nehmen die meisten Postfächer nicht an.'] : []),
@@ -81,6 +81,8 @@ async function base64(blob) {
 export function createOutbox({ model, account, client, notify = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   const mine = () => model.all('drafts').filter((d) => d.account === account.key);
   const save = async (d, data) => {
+    // Saving to the mailbox never puts a draft in the outbox. Its working copy lives for this call only.
+    if (d.state === 'draft') return { ...d, ...data };
     const next = { ...model.get('drafts', d.key), ...data };
     await model.commit({ drafts: { put: [next] } });
     return next;
@@ -94,7 +96,7 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
     if (e.kind !== 'gone') throw e;
     return null;
   };
-  const look = (id) => client.call('GET', path(id) + '?$select=isDraft,changeKey,' + WORDS).catch(absent);
+  const look = (id) => client.call('GET', path(id) + '?$select=isDraft,changeKey,' + WORDS + (account.sharedBy ? ',from' : '')).catch(absent);
   const strange = (d, m) => m.changeKey !== d.seen && words(m) !== d.words;
   // Every change of our own makes a new version. As long as the text is the known one, it is ours. null: it is not.
   // Written down only once the attachments are counted, because clearing the copy away trusts what is written there.
@@ -116,7 +118,7 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
       const there = await listed(d).catch(absent);
       const m = there && (await look(d.serverId));
       if (!m?.isDraft || strange({ ...d, seen }, m)) break;
-      if (m.changeKey === seen) return { there, seen };
+      if (m.changeKey === seen) return { there, seen, from: m.from?.emailAddress?.address };
       seen = m.changeKey;
     }
     throw new GraphError('busy');
@@ -162,7 +164,6 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
   }
 
   async function send(d) {
-    const { key } = d;
     if (d.former) {
       const before = await look(d.former);
       d = await save(d, { former: undefined });
@@ -170,6 +171,21 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
       // A draft of the person's own is that earlier version, so this one needs a message of its own now.
       if (before && !before.isDraft) return d.serverId ? part(d, text) : stop(d, text);
     }
+    d = await prepare(d);
+    if (!d) return;
+    // From here on a lost answer may hide a sent mail. Written down first, in case the tab dies.
+    d = await save(d, { attempted: true, attemptedAt: now() });
+    await client.call('POST', path(d.serverId) + '/send', { timeout: 60000, again: still(d) });
+    await finished(d);
+  }
+  async function keep(d) {
+    if (d.account !== account.key || d.state !== 'draft' || d.own || d.former || d.attempted || d.attemptedAt)
+      throw Error('Dieser Entwurf gehört zu einem anderen Konto oder einem früheren Versand. Bitte zuerst den Postausgang prüfen.');
+    const errors = problems(d, false);
+    if (errors.length) throw Error(errors.join(' '));
+    return prepare(d);
+  }
+  async function prepare(d) {
     // The same name for a picture in every attempt, so that one already up there is recognised.
     if (!d.mark) d = await save(d, { mark: crypto.randomUUID() });
     const { html, files: pictures } = extractImages(d.html, (n) => d.mark + '.' + n);
@@ -178,6 +194,7 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
     if (d.serverId) {
       const m = await look(d.serverId);
       if (!m) {
+        if (d.state === 'draft') throw Error('Dieser Entwurf wurde inzwischen aus dem Postfach entfernt.');
         // Deleted there. What it held is lost, the text is not.
         const lost = !d.own && d.files.find((f) => !f.blob);
         if (lost) throw missing(lost);
@@ -198,10 +215,12 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
     } else if (seen) d = { ...d, seen };
     const files = [...pictures, ...(d.extra || []), ...d.files.filter((f) => f.blob)];
     // First what only adds. When somebody writes on the draft meanwhile, that version has lost nothing.
-    d = await attach(d, files, there);
-    if (!d) return part(model.get('drafts', key), CHANGED);
+    const attached = await attach(d, files, there);
+    if (!attached) return part(d, CHANGED);
+    d = attached;
     const body = {
       subject: d.subject,
+      ...(account.sharedBy && { from: { emailAddress: { address: account.address } } }),
       // In front of everything, so it ends up at the top of the body. The quote is foreign, searching it for the place is a trap.
       body: { contentType: 'html', content: html + (d.quoted || '') },
       toRecipients: wrap(d.to),
@@ -209,17 +228,14 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
       bccRecipients: wrap(d.bcc),
       importance: d.importance || 'normal',
     };
+    if (d.state === 'draft' && !d.own) await still(d)();
     const written = await client.call('PATCH', path(d.serverId), { again: still(d, body), body });
     d = { ...(await save(d, { words: words(written) })), seen: written.changeKey };
-    d = await detach(d, files);
-    if (!d) return part(model.get('drafts', key), CHANGED);
-    // From here on a lost answer may hide a sent mail. Written down first, in case the tab dies.
-    d = await save(d, { attempted: true, attemptedAt: now() });
-    await client.call('POST', path(d.serverId) + '/send', { timeout: 60000, again: still(d) });
-    await finished(d);
+    return (await detach(d, files)) || part(d, CHANGED);
   }
   // The draft in the mailbox has moved on without this one. From now on they are two, with everything each of them needs.
   async function part(d, error) {
+    if (d.state === 'draft') throw Error(error);
     const apart = { ...NO_COPY, ...(d.attemptedAt ? { former: d.serverId } : {}) };
     // A copy this program made is left to whoever changed it. All it was made of is still here.
     if (d.own) return stop(d, error, apart);
@@ -236,7 +252,7 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
     if (lost) throw missing(lost);
     let made;
     if (!answer) {
-      made = await client.call('POST', '/me/messages', { body: { subject: d.subject } });
+      made = await client.call('POST', '/me/messages', { body: { subject: d.subject, ...(account.sharedBy && { from: { emailAddress: { address: account.address } } }) } });
       return save(d, { serverId: made.id, own: true, seen: made.changeKey, words: words(made), kept: [], drop: [] });
     }
     try {
@@ -324,7 +340,10 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
   }
   // The last look before the next step. null as above.
   async function counted(d, files) {
-    const { there, seen } = await current(d);
+    const { there, seen, from } = await current(d);
+    if (account.sharedBy && from?.toLowerCase() !== account.address.toLowerCase()) {
+      throw new GraphError('refused', 0, 'Absender des gemeinsamen Postfachs nicht bestätigt');
+    }
     return whole(d, there.filter((a) => !d.drop.includes(a.id)), files) ? save(d, { seen, drop: d.drop }) : null;
   }
   // Takes off what has to go, now that the text on it is the one from here. null as above.
@@ -371,5 +390,5 @@ export function createOutbox({ model, account, client, notify = () => {}, now = 
       }
     }
   }
-  return { run };
+  return { run, keep };
 }

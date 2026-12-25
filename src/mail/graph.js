@@ -36,7 +36,24 @@ const seconds = (h) => {
   return n > 0 && n < 86400 ? n : 0;
 };
 
-export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), now = () => Date.now() }) {
+export function createClient({ fetch, token, mailbox = null, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), now = () => Date.now() }) {
+  // Keep the address fixed for a delegated mailbox, including each part of a batch and all delta links.
+  function mailPath(path) {
+    const reject = () => { throw new GraphError('refused', 0, 'fremdes Postfach'); };
+    if (!mailbox || typeof path !== 'string' || path.includes('#')) reject();
+    const relative = path.startsWith(ROOT + '/') ? path.slice(ROOT.length) : path;
+    const target = /^\/(me|users\/([^/?]+))(\/(?:messages|mailFolders)(?:[/?].*)?)$/i.exec(relative);
+    if (!target) reject();
+    if (target[2]) {
+      let actual;
+      try { actual = decodeURIComponent(target[2]); } catch { reject(); }
+      if (actual.toLowerCase() !== mailbox.toLowerCase()) reject();
+    }
+    const root = '/users/' + encodeURIComponent(mailbox);
+    const scoped = root + target[3];
+    if (new URL(ROOT + scoped).pathname !== '/v1.0' + scoped.split('?')[0]) reject();
+    return scoped;
+  }
   let active = 0;
   let pausedUntil = 0;
   const queue = [];
@@ -52,6 +69,11 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
 
   // patient: false gives up instead of waiting. The areas beside the mail ask that way, their next turn comes by itself and the mail must not wait for them.
   async function call(method, path, { body, prefer = [], headers: more = {}, immutable = true, background = false, patient = true, repeat = method !== 'POST', raw = false, timeout = 30000, again = () => {} } = {}) {
+    if (mailbox !== null) {
+      if (path === '/$batch' && method === 'POST' && Array.isArray(body?.requests)) {
+        body = { requests: body.requests.map((r) => ({ ...r, url: mailPath(r.url) })) };
+      } else path = mailPath(path);
+    }
     const url = path.startsWith('https:') ? path : ROOT + path;
     // Links from responses are followed too, so the token must never leave this host.
     if (!url.startsWith(ROOT + '/')) throw new GraphError('refused', 0, 'fremde Adresse');

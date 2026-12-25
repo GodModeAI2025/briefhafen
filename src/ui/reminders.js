@@ -1,6 +1,7 @@
-import { h, icon, button, dialog } from './dom.js';
+import { h, icon, button, dialog, field, toast } from './dom.js';
 import { fullDate } from './view.js';
-import { pick } from './forms.js';
+import { input, pick, readTime } from './forms.js';
+import { wall, addDays, dayOf } from '../core/times.js';
 
 export function createReminderView(app) {
   const box = h('div', { class: 'notice reminder', role: 'status', hidden: true });
@@ -11,16 +12,50 @@ export function createReminderView(app) {
   let seen = '';
   let open;
   const mine = new Set();
-  const current = (id) => app.reminders().due.find((x) => x.id === id);
-  const title = (r) => r.title || (r.kind === 'task' ? 'Aufgabe' : 'Termin');
+  let planned = false;
+  const contents = () => planned ? app.remind.planned() : app.reminders().due;
+  const kind = (r) => ({ mail: 'Nachricht', task: 'Aufgabe', event: 'Termin' })[r.kind];
+  const title = (r) => r.title || kind(r);
   const label = (n) => n === 1 ? 'Eine Erinnerung' : n + ' Erinnerungen';
-  const inspect = (item) => app.showItem(item.kind === 'task' ? 'tasks' : 'calendar', item.record.key);
+  const inspect = (item) => item.kind === 'mail' ? app.showMail(item.record) : app.showItem(item.kind === 'task' ? 'tasks' : 'calendar', item.record.key);
   const hint = 'Meldet nur, solange Briefhafen in einem Tab offen ist. Der Browser kann einen ruhenden Tab verzögern.';
-  function show() {
+  async function schedule(record) {
+    const here = app.model;
+    const before = app.remind.mailDate(record);
+    const date = input(wall(before ?? Date.now() + 3600000).slice(0, 16), 'datetime-local', { required: true });
+    const save = async (at) => {
+      if (app.model !== here || !await here.store.get('messages', record.key)) throw Error('Die Nachricht ist nicht mehr verfügbar.');
+      if (!await app.remind.mail(record, at, before)) throw Error('Die Wiedervorlage wurde in einem anderen Tab geändert. Öffne sie erneut.');
+      toast(at ? 'Wiedervorlage am ' + fullDate(at) : 'Wiedervorlage entfernt');
+    };
+    return dialog({
+      title: 'Wiedervorlage',
+      body: h('div', { class: 'editor-fields' },
+        h('p', {}, record.subject || 'Ohne Betreff'),
+        field('Erinnern am', date, 'Ortszeit auf diesem Gerät'),
+        h('div', { class: 'inline-actions' },
+          button('In einer Stunde', null, () => { date.value = wall(Date.now() + 3600000).slice(0, 16); }),
+          button('Morgen um 9', null, () => { date.value = addDays(dayOf(Date.now()), 1) + 'T09:00'; })),
+        h('p', { class: 'soft' }, 'Die Nachricht bleibt im Ordner. Nur dieser Browser erinnert dich. ' + hint)),
+      buttons: [
+        { label: 'Abbrechen', cancel: true },
+        ...(before ? [{ label: 'Entfernen', run: () => save(null) }] : []),
+        { label: 'Speichern', main: true, run: () => save(readTime(date.value)) },
+      ], ready: () => date.focus(),
+    });
+  }
+  app.register({
+    followUp: {
+      label: 'Wiedervorlage', icon: 'clock', when: ({ message }) => !!message && !message.local && !message.draft,
+      run: async ({ message }) => { await app.adopt([message]); return schedule(message); },
+    },
+  });
+  function show(allMail = false) {
     if (open?.isConnected) return;
+    planned = allMail;
     const body = open = h('div', { class: 'editor-fields' });
-    dialog({ title: 'Fällige Erinnerungen', body, buttons: [{ label: 'Schließen', main: true }] });
-    rows(app.reminders().due);
+    dialog({ title: planned ? 'Wiedervorlagen' : 'Fällige Erinnerungen', body, buttons: [{ label: 'Schließen', main: true }] });
+    rows(contents());
   }
   function rows(due) {
     if (!open?.isConnected) return;
@@ -31,8 +66,8 @@ export function createReminderView(app) {
       time.setAttribute('aria-label', 'Schlummerdauer für ' + title(item));
       const act = (run) => () => app.attempt(async () => {
         if (row.inert) return;
-        const r = current(item.id);
-        if (!r || r.at !== item.at) return rows(app.reminders().due);
+        const r = contents().find((x) => x.id === item.id);
+        if (!r || r.at !== item.at) return rows(contents());
         row.inert = true;
         try {
           await run(r);
@@ -42,12 +77,12 @@ export function createReminderView(app) {
         }
       });
       row.append(h('h3', {}, title(item)),
-        h('p', { class: 'soft' }, item.kind === 'task' ? 'Aufgabe · ' : 'Termin · ', fullDate(item.start || item.at), item.place && ' · ' + item.place, ' · ', app.account(item.record).address),
+        h('p', { class: 'soft' }, kind(item) + ' · ', fullDate(item.start || item.at), item.place && ' · ' + item.place, ' · ', app.account(item.record).address || 'Maildateien'),
         h('div', { class: 'inline-actions' }, button('Öffnen', 'eye', act((r) => {
           for (const d of [...document.querySelectorAll('dialog[open]')].reverse()) d.close();
-          inspect(r);
-        })), button('Wegnehmen', 'check', act(app.remind.dismiss))),
-        h('div', { class: 'pair' }, time, button('Schlummern', 'clock', act((r) => app.remind.snooze(r, Number(time.value))))));
+          return inspect(r);
+        })), planned && button('Ändern', 'clock', act((r) => schedule(r.record))), button('Wegnehmen', 'check', act(app.remind.dismiss))),
+        !planned && h('div', { class: 'pair' }, time, button('Schlummern', 'clock', act((r) => app.remind.snooze(r, Number(time.value))))));
       return row;
     }), h('p', { class: 'soft' }, (due.length ? '' : 'Nichts fällig. ') + hint));
     if (due.some((r) => r.kind === 'task')) open.append(h('small', {}, 'Schlummern verschiebt die Erinnerung in To Do. Wegnehmen gilt für Aufgaben nur in diesem Browser.'));
@@ -66,19 +101,19 @@ export function createReminderView(app) {
       if (next != null) wake = setTimeout(() => { tick = null; app.paint(); }, Math.max(50, Math.min(2147483000, next - Date.now() + 20)));
     }
     const id = (r) => r.id + '/' + r.at;
-    const sign = JSON.stringify(due.map((r) => [id(r), r.title, r.start, r.place]));
+    const sign = JSON.stringify([due.map((r) => [id(r), r.title, r.start, r.place]), planned && open?.isConnected && app.remind.planned().map(id)]);
     if (sign !== seen) {
       seen = sign;
       box.hidden = !due.length;
       const all = new Set(due.map(id));
       for (const k of mine) if (!all.has(k)) mine.delete(k);
       if (due.length) {
-        box.replaceChildren(icon('bell'), h('span', {}, label(due.length) + ' · ' + title(due[0])), button('Ansehen', null, show, { 'aria-label': 'Fällige Erinnerungen ansehen' }));
+        box.replaceChildren(icon('bell'), h('span', {}, label(due.length) + ' · ' + title(due[0])), button('Ansehen', null, () => show(), { 'aria-label': 'Fällige Erinnerungen ansehen' }));
       } else box.replaceChildren();
-      rows(due);
+      rows(planned ? app.remind.planned() : due);
       const here = model;
       for (const r of due.filter((r) => !r.told)) app.attempt(async () => {
-        if (!await app.remind.claim(r) || here !== app.model || current(r.id)?.at !== r.at) return;
+        if (!await app.remind.claim(r) || here !== app.model || !app.reminders().due.some((x) => id(x) === id(r))) return;
         mine.add(id(r));
         app.paint();
         if (app.trial || !here.setting('notify', false) || window.Notification?.permission !== 'granted') return;
@@ -113,7 +148,8 @@ export function createReminderView(app) {
         switcher.disabled = false;
       }
     };
-    return [h('label', { class: 'check' }, switcher, h('span', {}, 'Systemmeldungen mit Titel und Uhrzeit', !can && (app.trial ? ' (im Probierpostfach aus)' : ' (hier nicht verfügbar)'))), text, button('Fällige Erinnerungen', 'bell', show)];
+    return [h('label', { class: 'check' }, switcher, h('span', {}, 'Systemmeldungen mit Titel und Uhrzeit', !can && (app.trial ? ' (im Probierpostfach aus)' : ' (hier nicht verfügbar)'))), text,
+      h('div', { class: 'inline-actions' }, button('Fällige Erinnerungen', 'bell', () => show()), button('Wiedervorlagen', 'clock', () => show(true)))];
   }
   return { render, options };
 }

@@ -7,6 +7,28 @@ import { createSync } from '../src/mail/sync.js';
 
 const mail = (subject, n = 1, more = {}) => ({ subject, from: recipient('ole@werft.example', 'Ole'), receivedDateTime: day(n), body: { contentType: 'html', content: '<p>' + subject + '</p>' }, ...more });
 
+test('Im freigegebenen Postfach bleiben auch Paketabrufe und Folgeseiten bei derselben Adresse', async () => {
+  const urls = [];
+  const base = 'https://graph.microsoft.com/v1.0';
+  const client = createClient({ mailbox: 'team+post@hafen.example', token: async () => 'probe', fetch: async (url, { body }) => {
+    const data = body && JSON.parse(body);
+    if (url === base + '/$batch') {
+      urls.push(...data.requests.map((r) => r.url));
+      return Response.json({ responses: [{ id: '0', status: 200, body: { id: 'eins' } }] });
+    }
+    urls.push(url.slice(base.length));
+    return Response.json({ value: [], ...(!url.includes('?$') && { '@odata.nextLink': base + '/users/team+post@hafen.example/messages?$skiptoken=weiter' }) });
+  } });
+  const out = await client.batch([{ method: 'GET', path: '/me/mailFolders/inbox' }]);
+  assert.equal(out[0].body.id, 'eins');
+  for await (const page of client.pages('/me/messages')) assert.deepEqual(page.value, []);
+  assert.deepEqual(urls, ['/mailFolders/inbox', '/messages', '/messages?$skiptoken=weiter'].map(x => '/users/team%2Bpost%40hafen.example' + x));
+  for (const bad of ['/me/calendar', '/me/mailFolders/../../me/messages', '/me/messages/%2e%2e/calendar', base + '/users/sonst@hafen.example/messages', 'https://woanders.example/me/messages']) {
+    await assert.rejects(client.call('GET', bad), { kind: 'refused' });
+  }
+  assert.equal(urls.length, 3);
+});
+
 test('Erster Abgleich holt Ordner, Rollen und Post im Zeitraum', async () => {
   const s = await setup();
   for (let i = 0; i < 120; i++) s.graph.deliver(mail('Nr ' + i, i / 2));

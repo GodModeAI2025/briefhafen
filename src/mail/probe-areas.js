@@ -575,6 +575,21 @@ export function createAreas({ HELP, now, user, refuse, json, page, token, untoke
 
     if (/^\/me\/(calendar|events|reminderView)/i.test(path)) {
       method === 'GET' ? may('Calendars.ReadWrite', 'Calendars.Read') : may('Calendars.ReadWrite');
+      if (is('POST', /^\/me\/calendar\/getSchedule$/i)) {
+        known(data, ['schedules', 'startTime', 'endTime', 'availabilityViewInterval']);
+        const from = moment(data.startTime), to = moment(data.endTime), step = data.availabilityViewInterval * 60000;
+        if (!(from < to && step >= 300000 && (to - from) / step <= 288 && data.schedules.length <= 20)) refuse(400, 'ErrorInvalidRequest', 'Zeitraum oder Anzahl ungültig.');
+        const appointments = within(main().id, from, to).filter((e) => !e.isCancelled && !['free', 'workingElsewhere'].includes(e.showAs)).map(span);
+        return json(200, { value: data.schedules.map((scheduleId, n) => {
+          let availabilityView = '';
+          for (let t = from; t < to; t += step) {
+            const time = wall(t, 'Europe/Berlin').slice(11, 16);
+            const busy = n === 0 ? appointments.some(([a, b]) => a < t + step && b > t) : time >= '10:00' && time < '10:30';
+            availabilityView += busy ? '2' : '0';
+          }
+          return { scheduleId, availabilityView };
+        }) });
+      }
       if (is('GET', /^\/me\/calendars$/i)) return json(200, paged([...calendars.values()].map(showCalendar), (only(q, '$top', '$skip', '$select'), q), path, o));
       if (HELP && is('GET', /^\/me\/calendars\/delta$/i)) return json(200, delta(path, q, o, { items: [...calendars.values()], show: showCalendar, allow: ['$select'], names: Object.keys(showCalendar(main())) }));
       if (HELP && is('GET', /^\/me\/calendarView\/delta$/i)) return json(200, viewDelta(q, o));

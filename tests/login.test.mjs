@@ -19,6 +19,45 @@ async function begin(a = account, storage = box()) {
 const back = (q, extra = {}) => '#' + new URLSearchParams({ code: 'geheim', state: q.get('state'), ...extra });
 const good = (q, more = {}) => ({ access_token: 'A', refresh_token: 'R', expires_in: 3600, id_token: jwt({ nonce: q.get('nonce'), aud: account.clientId, tid: 't', oid: 'o', name: 'Mira Falk', preferred_username: 'mira@hafen.example', ...more }) });
 
+test('Gemeinsames Postfach bindet die Anmeldung an die Person und trennt Schlüssel und Rechte', async () => {
+  const { storage, q } = await begin();
+  const receive = (q, extra = {}) => finish({ storage, now: 0, hash: back(q), clean() {}, fetch: answer(200, { ...good(q), ...extra }) });
+  const own = await receive(q);
+  const access = { ...account, sharedBy: own.address, identity: own.identity, address: 'team@hafen.example', name: 'Team' };
+  const ask = async () => (await begin(access, storage)).q;
+  const consent = await ask();
+  assert.equal(consent.get('login_hint'), own.address);
+  assert.match(consent.get('scope'), /Mail\.ReadWrite\.Shared Mail\.Send\.Shared$/);
+  assert.doesNotMatch(consent.get('scope'), /Mail\.Send |Calendars|Contacts/);
+  const team = await receive(consent, { access_token: 'TEAMA' });
+  assert.notEqual(team.key, own.key);
+  assert.equal(team.address, access.address);
+  assert.deepEqual(allowed(team, storage), []);
+  const token = tokenSource(team, { storage, now: () => 1, fetch: async (url, opts) => {
+    assert.equal(new URLSearchParams(opts.body).get('scope'), consent.get('scope'));
+    return answer(200, { access_token: 'TEAMB' })();
+  } });
+  assert.equal(await token(false), 'TEAMA');
+  assert.equal(await token(true), 'TEAMB');
+  assert.equal(await tokenSource(own, { storage, now: () => 1 })(false), 'A');
+  await assert.rejects(receive(await ask(), { scope: 'Mail.ReadWrite Mail.Send' }), /Freigabe/);
+  const other = await ask();
+  await assert.rejects(receive(other, good(other, { oid: 'jemand-anders' })), /Postfach/);
+  assert.equal(await token(false), 'TEAMB');
+  assert.equal((await receive(await ask())).key, team.key);
+});
+
+test('Eine verspätete Erneuerung stellt eine gelöschte Anmeldung nicht wieder her', async () => {
+  const { storage, q } = await begin();
+  const a = await finish({ storage, now: 0, hash: back(q), clean() {}, fetch: answer(200, good(q)) });
+  const token = tokenSource(a, { storage, now: () => 1, fetch: async () => {
+    storage.removeItem('briefhafen.tokens.' + a.key);
+    return answer(200, { access_token: 'spät', refresh_token: 'neu' })();
+  } });
+  await assert.rejects(token(true), { kind: 'login' });
+  assert.equal(connected(a, storage), false);
+});
+
 test('Hin und zurück mit PKCE', async () => {
   const { storage, q, url } = await begin();
   assert.equal(url.origin + url.pathname, 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize');

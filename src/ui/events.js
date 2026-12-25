@@ -71,7 +71,7 @@ async function choose(app, event) {
 const warning = (to, app, account) => inviting(to) && [
   lettersText(to),
   !app.trial && h('small', {}, !navigator.onLine || !app.linked({ key: account }) ? 'Die Nachricht wartet, bis das Postfach verbunden ist.' : 'Nach dem Abgleich lässt sich das nicht zurückholen.'),
-];
+].filter(Boolean);
 const name = (app, c) => c.name + ' · ' + app.account(c).address;
 
 async function editor(app, { event, slot, mail, contact } = {}) {
@@ -160,7 +160,49 @@ async function editor(app, { event, slot, mail, contact } = {}) {
     if (!record?.online && !body.disabled && (!existing || body.value !== body.defaultValue)) out.text = body.value;
     return out;
   }
-  const note = h('div', { class: 'send-note', 'aria-live': 'polite' });
+  const note = h('div', { class: 'send-note', 'aria-live': 'polite', tabindex: 0 });
+  const times = h('div', { class: 'free-busy', 'aria-live': 'polite' });
+  const checkTimes = button('Frei/Gebucht prüfen', 'clock', findTime);
+  let enquiry = 0;
+  function invalidate() {
+    enquiry++;
+    checkTimes.disabled = false;
+    times.replaceChildren();
+  }
+  for (const control of [calendar, allDay, from, to, zone, ...invites]) control.addEventListener('input', invalidate);
+  async function findTime() {
+    const requestId = ++enquiry;
+    checkTimes.disabled = true;
+    times.textContent = 'Kalender werden abgefragt …';
+    try {
+      const box = app.account(chosen());
+      if (!app.linked(box) || !app.isOn(box, 'calendar')) throw Error('Verbinde zuerst das Postfach mit Kalenderzugriff.');
+      const interval = time();
+      if (interval.allDay) throw Error('Wähle für diese Prüfung einen Termin mit Uhrzeit.');
+      const { start, end } = interval;
+      const { rows, slots } = await app.engine(box.key).areas.calendar.schedule({ start, end, zone: zone.value, people: addresses() });
+      if (requestId !== enquiry || !times.isConnected) return;
+      const move = (at) => {
+        first = from.value = when(at, zone.value);
+        to.value = when(at + end - start, zone.value);
+        from.dispatchEvent(new Event('input', { bubbles: true }));
+        from.focus();
+      };
+      times.replaceChildren(
+        h('strong', {}, rows.every((r) => r.status === 'Frei') ? 'Alle sind frei' : 'Belegung im gewählten Zeitraum'),
+        ...rows.map((r) => h('div', {}, h('span', {}, r.address), h('b', {}, r.status))),
+        slots.length ? h('small', {}, 'Freie Zeiten am selben Tag übernehmen') : h('small', {}, 'Kein weiterer gemeinsamer Zeitraum in den nächsten acht Stunden gefunden.'),
+        h('div', { class: 'inline-actions' }, slots.map((t) => button(when(t, zone.value).slice(11) + ' Uhr', null, () => move(t)))),
+        h('small', {}, 'Es zählt der Hauptkalender einschließlich vorhandener Termine. Der erste Termin einer Serie wird geprüft. Ein anderer Arbeitsort gilt als frei.'));
+    } catch (e) {
+      if (requestId === enquiry) times.textContent = e.message;
+    } finally {
+      if (requestId === enquiry) {
+        checkTimes.disabled = false;
+        if (times.isConnected) times.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
   const readLetters = (x) => app.changes.letters('calendar', existing ? 'patch' : 'create', x, record || { account: chosen().account });
   function preview() {
     try {
@@ -203,6 +245,9 @@ async function editor(app, { event, slot, mail, contact } = {}) {
     owner && field('Teilnehmende', invites[0], 'E-Mail-Adressen mit Semikolon trennen'),
     owner && list,
     owner && h('details', { open: invites.slice(1).some((c) => c.value) }, h('summary', {}, 'Optionale Gäste und Räume'), pair(field('Optional', invites[1]), field('Raum oder Gerät', invites[2]))),
+    owner && h('div', { class: 'due-item' }, h('div', { class: 'inline-actions' }, checkTimes),
+      h('small', {}, app.trial ? 'Beispieldaten. Gäste und Räume sind täglich von 10 bis 10:30 Uhr Berliner Zeit belegt.' : 'Bei Arbeits- und Schulkonten fragt der Knopf die Zeiten aller Adressen einschließlich Räumen bei Microsoft ab. Er verschickt keine Einladung.'),
+      times),
     owner && h('div', { class: 'inline-actions' }, online, request),
     owner && !record?.online && field('Beschreibung', body, hint),
     owner && record?.online && h('p', { class: 'soft' }, 'Der Text bleibt unverändert, damit der Link zur Besprechung erhalten bleibt.'),
@@ -254,7 +299,7 @@ async function answer(app, event) {
   const response = pick([['accepted', 'Zusagen'], ['tentative', 'Mit Vorbehalt'], ['declined', 'Ablehnen']], e.answer);
   const send = check('Antwort senden', e.ask !== false && !!e.organizer?.address);
   const comment = areaText('', 3);
-  const note = h('div', { class: 'send-note', 'aria-live': 'polite' });
+  const note = h('div', { class: 'send-note', 'aria-live': 'polite', tabindex: 0 });
   function update() {
     comment.disabled = !checked(send);
     const to = app.changes.letters('calendar', 'answer', { send: checked(send) }, e);

@@ -8,7 +8,7 @@ import { createClient } from './mail/graph.js';
 import { createSync } from './mail/sync.js';
 import { createOutbox, due } from './mail/outbox.js';
 import { AREAS, areasOn, createAreas, isOn, rulesOf, signedIn, switchOff, switchOn, turnedDown, waiting } from './mail/areas.js';
-import { allowed, tokenSource, connected, finish } from './mail/login.js';
+import { allowed, tokenSource, connected, finish, forget } from './mail/login.js';
 import { probeFetch } from './mail/probe.js';
 import { LIMIT, splitMbox, readMessage } from './mail/files.js';
 import { trialGraph, TRIAL } from './demo.js';
@@ -39,7 +39,7 @@ const dark = matchMedia('(prefers-color-scheme: dark)');
 // here: the area that is open, 'mail' or one of AREAS.
 const app = { folderKey: '', view: {}, here: 'mail', narrow, commands: {} };
 
-const accounts = () => app.model.all('accounts').sort((a, b) => (a.kind === 'file') - (b.kind === 'file') || a.name.localeCompare(b.name, 'de'));
+const accounts = () => app.model.all('accounts').sort((a, b) => (a.kind === 'file') - (b.kind === 'file') || !!a.sharedBy - !!b.sharedBy || a.name.localeCompare(b.name, 'de'));
 const account = (m) => app.model.get('accounts', m.account);
 // All inboxes at once. No folder of any mailbox, so it is only put together here.
 const ALL = { key: 'alle', account: '', id: '', name: 'Alle Posteingänge', role: 'inbox', local: true, depth: 0, all: true };
@@ -152,7 +152,20 @@ async function openTrial() {
   watch(model);
   await enter(box(model, { trial: true, graph: trialGraph() }));
 }
-const watch = (model) => model.on(() => (paint(), arm()));
+function watch(model) {
+  let known = model.all('accounts');
+  model.on((tables) => {
+    if (model === real?.model && tables.includes('accounts')) {
+      for (const a of known) if (!model.get('accounts', a.key)) {
+        forget(a);
+        real.engines.delete(a.key);
+      }
+      known = model.all('accounts');
+    }
+    paint();
+    arm();
+  });
+}
 async function enter(next) {
   await compose.close(false);
   Object.assign(app, next, { folderKey: '', view: {}, here: 'mail' });
@@ -187,7 +200,7 @@ function engine(key) {
     const a = model.get('accounts', key);
     // Both take turns renewing the same keys, so they share the one that does it.
     const token = graph ? async () => 'probe' : tokenSource(a);
-    const connect = () => createClient({ fetch: graph ? probeFetch(graph) : fetch.bind(window), token });
+    const connect = () => createClient({ fetch: graph ? probeFetch(graph) : fetch.bind(window), token, mailbox: a.sharedBy ? a.address || '' : null });
     const client = connect();
     const e = { running: null, error: null };
     const notify = (n) => {
@@ -196,7 +209,8 @@ function engine(key) {
       if (n.kind === 'sent') {
         // Only another run finds it among the sent ones.
         e.again = e.full = true;
-        toast(trial ? 'Gesendet, aber nur im Probierpostfach. Verschickt wurde nichts.' : 'Gesendet.');
+        toast(trial ? 'Gesendet, aber nur im Probierpostfach. Verschickt wurde nichts.' :
+          a.personal ? 'Microsoft hat den Versand angenommen. Die Zustellung ist damit noch nicht bestätigt.' : 'Gesendet.');
       }
       if (n.kind === 'stopped') {
         const d = model.get('drafts', n.draft.key);
@@ -707,7 +721,7 @@ const entries = (ids, t) =>
     })
     .filter(Boolean)
     .filter((e, i, l) => e !== '-' || (i > 0 && i < l.length - 1 && l[i - 1] !== '-'));
-const MESSAGE_MENU = ['edit', 'resend', 'reply', 'replyAll', 'forward', '-', 'mailEvent', 'mailContact', 'mailTask', 'mailNote', '-', 'unread', 'flag', 'categories', '-', 'archive', 'move', 'junk', 'delete', '-', 'print', 'source', 'saveEml'];
+const MESSAGE_MENU = ['edit', 'resend', 'reply', 'replyAll', 'forward', '-', 'mailEvent', 'mailContact', 'mailTask', 'mailNote', '-', 'unread', 'flag', 'followUp', 'categories', '-', 'archive', 'move', 'junk', 'delete', '-', 'print', 'source', 'saveEml'];
 
 async function saveEml(m) {
   const name = (m.subject || 'Nachricht').slice(0, 100) + '.eml';
@@ -769,7 +783,7 @@ function addArea(name, view) {
   $('#folders .side-foot').before(view.side);
 }
 // The areas a mailbox can switch on. What has no view yet is not offered.
-const offered = (a) => Object.keys(AREAS).filter((k) => k === 'mailbox' || (views.has(AREAS[k].under || k) && (!AREAS[k].under || isOn(a, AREAS[k].under))));
+const offered = (a) => a.sharedBy ? [] : Object.keys(AREAS).filter((k) => k === 'mailbox' || (views.has(AREAS[k].under || k) && (!AREAS[k].under || isOn(a, AREAS[k].under))));
 // The one that is open stays, even when it has just been switched off. It says so itself.
 app.create = () => place().create;
 const inUse = () => RAIL.filter((k) => k === 'mail' || (views.has(k) && (app.trial || k === app.here || online().some((a) => isOn(a, k)))));

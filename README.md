@@ -2,7 +2,7 @@
 
 Post, Kalender, Adressbuch, Aufgaben und Notizen in einer einzigen HTML-Datei. Der Browser spricht direkt mit Microsoft 365 oder Outlook.com. EML und mbox lassen sich auch ohne Konto öffnen.
 
-**Stand 0.2.0** · Die Tests arbeiten mit einem nachgestellten Microsoft-Postfach. Ein echter Mandant, die Zustimmungsrichtlinien der jeweiligen Organisation und der Versand an echte Empfänger sind noch nicht erprobt. Für den ersten Einsatz eignet sich ein Testpostfach.
+**Stand 0.3.0** · Die Tests arbeiten mit nachgestellten Microsoft-Postfächern. Die Anmeldung in einem echten Mandanten, die Exchange-Freigaben und der Versand an echte Empfänger sind noch nicht erprobt. Prüfe insbesondere bei privaten Microsoft-Konten zuerst mit einer Testnachricht, ob die Mail ankommt.
 
 **Öffentliche Vorschau** · Nutze auf GitHub Pages das Probierpostfach. Für vertrauliche Daten brauchst du eine eigene, ausschließlich für Briefhafen genutzte Webadresse oder den lokalen Start. Andere Projekte unter derselben Domain können auf denselben Browserspeicher zugreifen.
 
@@ -24,9 +24,15 @@ Post, Kalender, Adressbuch, Aufgaben und Notizen in einer einzigen HTML-Datei. D
 
 **Schreiben.** Antworten, weiterleiten, Anhänge bis zusammen 34 MB, Bilder im Text, Signatur je Postfach, Vorschläge für Empfänger aus der geladenen Post. Entwürfe aus dem Postfach lassen sich fortsetzen.
 
+**Auf einem zweiten Gerät weiterschreiben.** Während du tippst, sichert Briefhafen den Entwurf lokal. Wähle die Wolke „Im Postfach sichern“ und bestätige das angezeigte Postfach. Der Entwurf darf noch ohne Empfänger sein. Warte die Bestätigung ab. Danach findest du ihn im Ordner „Entwürfe“ des Kontos, auch in Outlook. Jede weitere Bearbeitung bleibt bis zum nächsten ausdrücklichen Sichern oder Senden lokal. Bei einem Abbruch kann schon ein Teil im Postfach liegen. Prüfe dann beide Fassungen, bevor du es erneut versuchst.
+
 **Senden.** Nach „Senden“ hast du zehn Sekunden, um die Nachricht zurückzuholen, einstellbar von null bis dreißig. So lange muss ein Tab offen bleiben. Reißt beim Senden die Verbindung ab, fragt Briefhafen erst bei Microsoft nach, ob die Mail schon draußen ist. Das kann ein paar Minuten dauern. Bleibt es unklar, entscheidest du, ob sie noch einmal hinausgeht.
 
 **Mehrere Postfächer.** Ab dem zweiten gibt es einen gemeinsamen Posteingang. Unter Einstellungen kannst du Ordner und Unterordner anlegen, umbenennen, verschieben und leere eigene Ordner löschen. Das Menü einer Nachricht bietet Kategorien, auch für eine Mehrfachauswahl. Mit `kategorie:"Rote Liste"` findest du die passenden Mails im geladenen Bestand.
+
+**Freigegebene Postfächer.** Öffne in den Einstellungen unter deinem verbundenen Arbeits- oder Schulkonto „Freigegebenes Postfach öffnen“. Du benötigst [Exchange-Rechte](docs/Anmeldung.md#freigegebenes-postfach). Achte auf das Feld „Von“. Andere mit Zugriff können auch Entwürfe und gesendete Nachrichten sehen. Vor dem Versand nennt Briefhafen den Absender noch einmal.
+
+**Wiedervorlage.** Öffne in der Nachricht das Menü und wähle „Wiedervorlage“. Die Mail bleibt im Ordner. Die Uhrzeit ist nur in diesem Browser gespeichert. Unter „Einstellungen“ findest du die „Wiedervorlagen“ zum Öffnen, Ändern und Entfernen. Für einen Eintrag in Microsoft To Do wähle stattdessen „Aufgabe aus Nachricht“.
 
 **Versand planen.** Im Schreibfenster „Später senden“ wählen. Bis zum Versand kannst du die Mail über den Postausgang zurückholen. Die Uhr läuft im Browser. Ist der Tab zum Termin geschlossen, geht die Mail frühestens beim nächsten Start mit verbundenem Konto hinaus.
 
@@ -35,6 +41,7 @@ Post, Kalender, Adressbuch, Aufgaben und Notizen in einer einzigen HTML-Datei. D
 Jeder Bereich wird in den Einstellungen pro Postfach einzeln aktiviert. Beim ersten Mal bittet Briefhafen um die [passende Berechtigung](docs/Anmeldung.md). Das Probierpostfach hat alle Bereiche schon eingeschaltet.
 
 - **Kalender** mit Tag, Woche, Monat, Liste und Suche. Klicke ins Zeitraster oder drücke `N` für einen Termin. Einzelne Vorkommen und Serien lassen sich bearbeiten. Vor einer Einladung, Änderung oder Absage zeigt Briefhafen, wer eine Nachricht erhalten kann. Auf eine Einladung kannst du auch aus der Mail heraus antworten.
+- **Frei/Gebucht** für Arbeits- und Schulkonten. Trage bei einem neuen Termin Gäste und bei Bedarf Räume ein. „Frei/Gebucht prüfen“ fragt die Belegung der angegebenen Adressen bei Microsoft ab. Ein Klick auf eine freie Uhrzeit übernimmt sie mit gleicher Dauer. Das verschickt keine Einladung und reserviert keinen Raum.
 - **Kontakte** mit Suche, Adressen, Telefon, Firmendaten und Kategorien. Beim Verfassen erscheinen sie vor Vorschlägen aus dem bisherigen Schriftverkehr.
 - **Aufgaben** aus Microsoft To Do mit Liste, Fälligkeit, Priorität, Erinnerung und „Erledigt“. Fällige Termine und Aufgaben erscheinen im offenen Tab. Du kannst sie später erneut anzeigen lassen oder schließen. Systemmeldungen sind optional und brauchen eine Freigabe im Browser.
 - **Notizen** aus Outlook lassen sich lesen, schreiben, ändern und löschen. Eine Änderung am Text einer formatierten Notiz braucht eine Bestätigung, weil dabei Formatierung und Bilder verloren gehen können. OneNote öffnet Notizbücher, Abschnitte und Seiten zum Lesen.
@@ -48,11 +55,11 @@ Die Tasten stehen unter `?`.
 ## Was nicht geht
 
 - **IMAP, POP3 und SMTP.** Eine Webseite darf solche Verbindungen nicht aufbauen. Andere Anbieter als Microsoft bleiben deshalb außen vor.
-- **Weitere Outlook-Funktionen.** Delegierte und gemeinsam genutzte Postfächer, Raum- und Frei/Gebucht-Planung, Add-ins, Wiedervorlage einer Mail und das Bearbeiten von OneNote-Seiten sind nicht enthalten.
+- **Weitere Outlook-Funktionen.** Einzelne freigegebene Ordner ohne Vollzugriff, Adressbuch und Kalender eines gemeinsamen Postfachs, Add-ins und das Bearbeiten von OneNote-Seiten fehlen.
 - **S/MIME und PGP.** Verschlüsselte Mails kann Briefhafen nicht öffnen.
 - **Ein Kennwort für die örtliche Kopie.** Siehe unten.
 - **Post im Hintergrund.** Lokaler Versand, Abgleich und Erinnerungen brauchen einen offenen Tab. Bei angehaltenen Hintergrundtabs können sie sich verspäten.
-- **Entwürfe auf anderen Geräten.** Was du hier schreibst, liegt bis zum Senden nur in diesem Browser. Setzt du einen Entwurf aus dem Postfach fort, bleibt er dort in der alten Fassung stehen, bis du sendest.
+- **Automatischer Abgleich beim Tippen.** Unfertige Texte werden nur auf deinen ausdrücklichen Wunsch ins Postfach übertragen.
 
 ## Wo deine Post liegt
 

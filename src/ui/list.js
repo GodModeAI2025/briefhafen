@@ -168,6 +168,7 @@ export function createList(app, root) {
       where: elsewhere ? app.nameOf(app.model.get('folders', m.account + '|' + m.folder) || { name: '' }) : app.folder()?.all ? app.account(m)?.address : '',
       unread: r.list.some((x) => !x.read),
       flag: r.list.some((x) => x.flag === 'flagged'),
+      later: r.list.some((x) => app.remind.mailDate(x)),
       files: r.list.some((x) => x.files),
       high: r.list.some((x) => x.importance === 'high'),
       draft: m.draft && (STATES[m.state] || 'Entwurf'),
@@ -194,10 +195,10 @@ export function createList(app, root) {
       e.replaceChildren(
         ...[
           h('i', { class: 'dot' }),
-          h('span', { class: 'spoken' }, [f.unread && 'Ungelesen', f.high && 'Wichtig', f.flag && 'Gekennzeichnet', f.files && 'Mit Anhang'].filter(Boolean).join(', ')),
+          h('span', { class: 'spoken' }, [f.unread && 'Ungelesen', f.high && 'Wichtig', f.flag && 'Gekennzeichnet', f.later && 'Wiedervorlage', f.files && 'Mit Anhang'].filter(Boolean).join(', ')),
           h('span', { class: 'pick' }, avatar(f.person), h('span', { class: 'tick' }, icon('check'))),
           h('span', { class: 'who' }, h('b', {}, f.who), f.n > 1 && h('span', { class: 'n' }, String(f.n), h('span', { class: 'spoken' }, ' Nachrichten'))),
-          h('span', { class: 'signs' }, f.high && h('span', { class: 'high' }, icon('circle-alert')), f.flag && h('span', { class: 'flagged' }, icon('flag')), f.files && icon('paperclip'), h('time', {}, f.time)),
+          h('span', { class: 'signs' }, f.high && h('span', { class: 'high' }, icon('circle-alert')), f.flag && h('span', { class: 'flagged' }, icon('flag')), f.later && h('span', { title: 'Wiedervorlage' }, icon('clock')), f.files && icon('paperclip'), h('time', {}, f.time)),
           h('span', { class: 'subject' }, f.draft && h('em', {}, f.draft + ' '), f.subject),
           h('span', { class: 'preview' }, f.where && h('span', { class: 'where' }, f.where), f.preview),
         ].filter(Boolean),

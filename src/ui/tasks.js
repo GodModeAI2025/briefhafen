@@ -52,7 +52,7 @@ export function createTasksView(app) {
     if (key) app.showItem('tasks', key);
   }
   app.register({
-    mailTask: { label: 'An Nachricht erinnern', icon: 'bell', when: ({ message: m }) => !!m && !m.draft && app.isOn(app.account(m), 'tasks'), run: ({ message }) => edit(null, { mail: message }) },
+    mailTask: { label: 'Aufgabe aus Nachricht', icon: 'bell', when: ({ message: m }) => !!m && !m.draft && app.isOn(app.account(m), 'tasks'), run: ({ message }) => edit(null, { mail: message }) },
     doneTask: {
       area: 'tasks', label: (t) => t.record?.done ? 'Wieder öffnen' : 'Erledigt', icon: 'check', key: 'e', when: (t) => editable(t.record),
       run: ({ record }) => app.changes.patch('tasks', record, { done: !record.done }),

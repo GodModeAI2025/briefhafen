@@ -23,6 +23,85 @@ const answer = (s, subject, kind, left = () => true, more = {}) => {
   return draft({ kind, source: m.key, subject, origin, files: origin.filter((f) => !f.inline && left(f)).map(({ id, name, size }) => ({ id, name, size })), ...more });
 };
 
+test('Über ein gemeinsames Postfach nur mit dem bestätigten Absender senden', async () => {
+  for (const wrong of [false, true]) {
+    const s = await setup();
+    const account = { ...s.account, address: 'team@hafen.example', sharedBy: s.account.address };
+    const client = { ...s.client, call: async (method, path, options) => {
+      const m = await s.client.call(method, path, options);
+      if (wrong && method === 'GET' && m?.isDraft) m.from = recipient(s.account.address);
+      return m;
+    } };
+    const d = draft({ subject: 'Team' });
+    await put(s, d);
+    await createOutbox({ account, model: s.model, client, now: () => NOW }).run();
+    if (wrong) {
+      assert.equal(s.graph.outbound.length, 0);
+      assert.match(s.model.get('drafts', d.key).error, /Absender/);
+    } else assert.equal(s.graph.outbound[0].from.emailAddress.address, account.address);
+  }
+});
+
+test('Entwurf mit Bild und Anhang ins Postfach übernehmen und auf einem zweiten Gerät bearbeiten', async () => {
+  const s = await setup();
+  await s.run();
+  const d = draft({ state: 'draft', rev: 1, to: [], html: '<p>Hallo <img src="data:image/png;base64,iVBORw0KGgo="></p>', files: [{ name: 'plan.pdf', size: 4, blob: blob(4) }] });
+  await put(s, d);
+  assert.equal(await s.sync.saveDraft(d, s.outbox), true);
+  assert.equal(s.model.all('drafts').length, 0);
+  const second = await setup({ graph: s.graph });
+  await second.run();
+  const [m] = second.inFolder('drafts');
+  const b = await second.sync.body(m);
+  assert.match(b.html, /cid:/);
+  assert.deepEqual(b.files.map((f) => f.name).sort(), ['Bild1.png', 'plan.pdf']);
+  const edit = draft({ key: m.key, rev: 1, state: 'draft', kind: 'edit', subject: 'Von Gerät zwei', serverId: m.id, seen: b.version, words: b.words, had: b.files.map((f) => f.id) });
+  await put(second, edit);
+  assert.equal(await second.sync.saveDraft(edit, second.outbox), true);
+  assert.equal((await second.sync.body(second.by('Von Gerät zwei'))).files.length, 0);
+  await s.run();
+  assert.deepEqual(s.inFolder('drafts').map((x) => x.subject), ['Von Gerät zwei']);
+  assert.equal(s.graph.outbound.length, 0);
+  assert.ok(!s.graph.log.some((x) => x.url.endsWith('/send')));
+});
+
+test('Postfachentwurf ohne Bestätigung, mit altem Stand oder früherem Versand bleibt lokal', async () => {
+  const s = await setup();
+  const d = draft({ state: 'draft', rev: 3 });
+  await put(s, d);
+  for (const change of [{ rev: 2 }, { account: 'anderes' }, { state: 'waiting' }, { former: 'unsicher' }, { attemptedAt: NOW }, { cc: [{ address: 'falsch' }] }])
+    await assert.rejects(s.sync.saveDraft({ ...d, ...change }, s.outbox));
+  assert.equal(s.graph.log.length, 0);
+  s.graph.fail({ match: /POST .*messages$/, lost: true });
+  await assert.rejects(s.sync.saveDraft(d, s.outbox));
+  await s.run();
+  assert.deepEqual(s.model.get('drafts', d.key), d);
+  assert.equal(s.graph.outbound.length, 0);
+  assert.equal(s.graph.all().length, 1, 'kein automatischer zweiter Versuch');
+});
+
+test('Weder lokale noch entfernte Änderungen beim Sichern eines Entwurfs verlieren', async () => {
+  const s = await setup();
+  const d = draft({ state: 'draft', rev: 2 });
+  await put(s, d);
+  const other = { ...d, rev: 3, subject: 'Im anderen Tab' };
+  const keep = async (x) => {
+    const copy = await s.outbox.keep(x);
+    await s.store.write({ drafts: { put: [other] } });
+    return copy;
+  };
+  assert.equal(await s.sync.saveDraft(d, { keep }), false);
+  assert.deepEqual(s.model.get('drafts', d.key), other);
+  const [m] = s.graph.all();
+  const edit = { ...other, serverId: m.key, seen: m.changeKey, kind: 'edit' };
+  await put(s, edit);
+  s.graph.patch(m, { subject: 'Am Telefon' });
+  await assert.rejects(s.sync.saveDraft(edit, s.outbox), /anderen Gerät/);
+  assert.equal(m.subject, 'Am Telefon');
+  assert.deepEqual(s.model.get('drafts', d.key), edit);
+  assert.equal(s.graph.outbound.length, 0);
+});
+
 test('Neue Nachricht mit Bild im Text und Anhang', async () => {
   const s = await setup();
   await put(s, draft({ html: '<p>Hallo <img src="data:image/png;base64,iVBORw0KGgo="></p>', files: [{ name: 'plan.pdf', type: 'application/pdf', size: 4, blob: blob(4) }] }));

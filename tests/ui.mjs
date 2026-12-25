@@ -94,6 +94,7 @@ async function check(name) {
   const office = async ({ keep = false, width = 1440, height = 900, before, ...more } = {}) => {
     const o = { asked: [], at: NOW.getTime(), who: 'mira', refuse: '', dead: false, hold: null, live: new Map(), codes: new Map(), sent: () => o.mail.mira.outbound };
     const now = () => o.at;
+    const sharedTokens = new Set();
     const text = (s) => ({ contentType: 'html', content: '<p>' + s + '</p>' });
     const hours = (n) => new Date(o.at - n * 36e5).toISOString();
     const [ole, selma, mira, bo] = [recipient('ole@werft.example', 'Ole Brandt'), recipient('selma@hafen.example', 'Selma Aydin'), recipient('mira@hafen.example', 'Mira Falk'), recipient('bo@verein.example', 'Bo Lind')];
@@ -131,10 +132,11 @@ async function check(name) {
       }
       const access = 'zugang-' + who + '-' + o.live.size;
       o.live.set(access, who);
+      if (who === 'mira' && p.scope.split(' ').includes('Mail.ReadWrite.Shared')) sharedTokens.add(access);
       const { user, rights } = o.mail[who];
       for (const x of Object.values(RIGHTS)) if (p.scope.split(' ').includes(x)) rights.add(x);
       const part = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
-      return reply(r, 200, { access_token: access, refresh_token: 'folge/' + who, expires_in: 3600, scope: p.scope, id_token: grant && ['', part({ aud: CLIENT, nonce: grant.nonce, tid: 'firma', oid: user.id, name: user.displayName, preferred_username: user.mail }), ''].join('.') });
+      return reply(r, 200, { access_token: access, refresh_token: 'folge/' + who, expires_in: 3600, scope: p.scope, id_token: grant && ['', part({ aud: CLIENT, nonce: grant.nonce, tid: o.personal ? '9188040d-6c67-4c5b-b112-36a304b66dad' : 'firma', oid: user.id, name: user.displayName, preferred_username: user.mail }), ''].join('.') });
     }
     await context.route(MICROSOFT, async (r) => {
       const q = r.request();
@@ -142,12 +144,29 @@ async function check(name) {
       if (q.method() === 'OPTIONS') return reply(r, 204, null);
       if (u.hostname === 'login.microsoftonline.com') return sign(r, q, u);
       const headers = await q.allHeaders();
-      const graph = o.mail[o.live.get(headers.authorization?.slice(7))] || a;
-      const body = q.postDataBuffer();
+      const token = headers.authorization?.slice(7);
+      let graph = o.mail[o.live.get(token)] || a;
+      let body = q.postDataBuffer();
+      let target = q.url();
+      if (o.team && sharedTokens.has(token)) {
+        graph = o.team;
+        const address = '/users/team%40hafen.example/';
+        if (u.pathname === '/v1.0/$batch') {
+          const batch = JSON.parse(body);
+          for (const r of batch.requests) {
+            assert.ok(r.url.startsWith(address), 'Ordner des freigegebenen Postfachs');
+            r.url = r.url.replace(address, '/me/');
+          }
+          body = Buffer.from(JSON.stringify(batch));
+        } else {
+          assert.ok(u.pathname.startsWith('/v1.0' + address), 'Jeder Lese- und Schreibzugriff bleibt beim gemeinsamen Postfach');
+          target = target.replace(address, '/me/');
+        }
+      }
       try {
         o.asked.push(q.method() + ' ' + q.url());
         await o.hold?.(q.method() + ' ' + q.url());
-        const x = await graph.handle({ method: q.method(), url: q.url(), headers, body: body && (q.method() === 'PUT' ? new Uint8Array(body) : body.toString()) });
+        const x = await graph.handle({ method: q.method(), url: target, headers, body: body && (q.method() === 'PUT' ? new Uint8Array(body) : body.toString()) });
         await reply(r, x.status, x.body, x.headers);
       } catch {
         await r.abort('failed').catch(() => {});
@@ -2093,6 +2112,8 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await two.waitForFunction(() => !window.briefhafen.app.online().length);
     assert.ok(asked - before < 10, `noch ${asked - before} von 60 Seiten`);
     assert.deepEqual(await model(two, (app) => app.model.store.all('messages')), []);
+    await one.waitForFunction(() => !window.briefhafen.app.online().length);
+    assert.ok(await one.evaluate(() => !Object.keys(sessionStorage).some((k) => k.startsWith('briefhafen.tokens.'))));
     await p.close();
   });
 
@@ -2550,9 +2571,64 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     for (const width of [390, 360]) {
       await page.setViewportSize({ width, height: 844 });
       const seen = await page.locator('.saved').evaluate((e) => [e.textContent, e.scrollWidth <= e.clientWidth, e.scrollWidth, e.clientWidth, ...[...e.parentNode.children].map((x) => x.offsetWidth)]);
-      assert.deepEqual(seen.slice(0, 2), ['Gesichert 10:40', true], width + ': ' + seen);
+      assert.deepEqual(seen.slice(0, 2), ['Lokal gesichert 10:40', true], width + ': ' + seen);
     }
     await o.close();
+  });
+
+  await step('Umstieg von 0.2 mit offenem Tab und Entwurf mit Anhang', async () => {
+    const oldFile = '/tmp/briefhafen/alt-02.html';
+    try {
+      writeFileSync(oldFile, execFileSync('git', ['show', '593deb2:index.html'], { cwd: root, maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] }));
+    } catch {
+      console.log(name + ': Umstieg von 0.2 übersprungen, die alte Fassung fehlt im Git-Verlauf.');
+      return false;
+    }
+    const o = await office({ keep: name === 'webkit' });
+    const snapshot = (page) => page.evaluate(async () => {
+      const read = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const db = await read(indexedDB.open('briefhafen'));
+      const drafts = await read(db.transaction('drafts').objectStore('drafts').getAll());
+      const settings = await read(db.transaction('settings').objectStore('settings').getAll());
+      db.close();
+      return [db.version, drafts.map((d) => [d.subject, ...d.files.map((f) => new TextDecoder().decode(f.blob.bytes))]), settings.find((s) => s.key.startsWith('signature.'))?.value];
+    });
+    try {
+      served = oldFile;
+      const old = await o.page();
+      await o.connect(old);
+      await old.click('[aria-label=Einstellungen]');
+      await old.locator('dialog textarea').first().fill('Aus 0.2');
+      await old.click('dialog >> text=Fertig');
+      await letter(old, { subject: 'Alt', text: 'Wichtig.' });
+      await old.setInputFiles('#c-files', { name: 'anker.txt', mimeType: 'text/plain', buffer: Buffer.from('Zwölf') });
+      await old.waitForSelector('#compose .file');
+      await stored(old);
+      const before = await snapshot(old);
+      assert.deepEqual(before, [2, [['Alt', 'Zwölf']], 'Aus 0.2']);
+      served = new URL('index.html', root);
+      const page = await o.page();
+      await row(page, 'Planken für den Steg').waitFor();
+      for (const p of [old, page]) {
+        assert.equal(await p.evaluate(() => typeof window.briefhafen), 'undefined');
+        assert.deepEqual(await snapshot(p), before);
+      }
+      await old.fill('#c-subject', 'Geändert in 0.2');
+      await old.click('#compose .shut');
+      await folder(page, 'Entwürfe').click();
+      await row(page, 'Geändert in 0.2').dblclick();
+      await editor(page).waitFor();
+      assert.match(await editor(page).innerText(), /Wichtig/);
+      await page.fill('#c-subject', 'Geändert in 0.3');
+      await page.click('#compose .shut');
+      await folder(old, 'Entwürfe').click();
+      await row(old, 'Geändert in 0.3').waitFor();
+      assert.deepEqual(await snapshot(old), [2, [['Geändert in 0.3', 'Zwölf']], 'Aus 0.2']);
+      assert.equal(o.sent().length, 0);
+    } finally {
+      served = '/tmp/briefhafen/index.html';
+      await o.close();
+    }
   });
 
   await step('Umstieg von 0.1', async () => {
@@ -3610,6 +3686,175 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await d.getByText('Ordner verwalten').waitFor();
     await page.context().close();
   });
+  await step('Privates Konto mit Hinweis auf unbestätigte Zustellung', async () => {
+    const o = await office();
+    o.personal = true;
+    const page = await o.page();
+    page.setDefaultTimeout(5000);
+    await o.connect(page);
+    await page.click('[aria-label=Einstellungen]');
+    assert.equal(await lastDialog(page).getByText('Freigegebenes Postfach öffnen').count(), 0);
+    await clickText(page, 'Fertig');
+    await letter(page, { to: 'ole@werft.example', subject: 'Testnachricht', text: 'Bitte bestätigen.' });
+    await press(page);
+    await lastDialog(page).getByText(/Zustellung mit privaten/).waitFor();
+    await clickText(page, 'Abbrechen');
+    assert.equal(o.sent().length, 0);
+    await press(page);
+    await clickText(page, 'Senden');
+    await says(page, 'Wird in 10 Sekunden gesendet.');
+    await o.tick(10001);
+    await model(page, (a) => a.sync(true));
+    await says(page, 'Die Zustellung ist damit noch nicht bestätigt.');
+    assert.equal(o.sent().length, 1);
+    await o.close();
+  });
+  await step('Im Postfach sichern, erneut bearbeiten und erst danach senden', async () => {
+    const o = await office({ keep: name === 'webkit' });
+    const page = await o.page();
+    page.setDefaultTimeout(5000);
+    await o.connect(page);
+    await letter(page, { subject: 'Angefangen', text: 'Vom Büro.' });
+    await page.setInputFiles('#c-files', { name: 'liste.txt', mimeType: 'text/plain', buffer: Buffer.from('Inhalt') });
+    await clickText(page, 'Im Postfach sichern');
+    await clickText(page, 'Abbrechen');
+    assert.ok(!o.mail.mira.all().some((m) => m.subject === 'Angefangen'));
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fits(page, 'Entwurf auf dem Telefon');
+    await clickText(page, 'Im Postfach sichern');
+    await fits(page, 'Entwurf im Postfach bestätigen');
+    await accessible(page, 'Entwurf im Postfach bestätigen');
+    await clickText(page, 'Im Postfach sichern');
+    await says(page, 'Im Postfach gesichert.');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const there = o.mail.mira.all().find((m) => m.subject === 'Angefangen');
+    assert.ok(there.isDraft);
+    assert.equal(there.attachments[0].name, 'liste.txt');
+    assert.deepEqual(await drafts(page), []);
+    await row(page, 'Angefangen').dblclick();
+    await editor(page).waitFor();
+    assert.match(await editor(page).innerText(), /Vom Büro/);
+    await page.fill('#c-to', 'ole@werft.example');
+    await page.fill('#c-subject', 'Zu Hause');
+    await clickText(page, 'Im Postfach sichern');
+    await shot(page, 'entwurf-postfach');
+    await clickText(page, 'Im Postfach sichern');
+    await page.locator('dialog[open]').waitFor({ state: 'detached' });
+    await row(page, 'Zu Hause').waitFor();
+    assert.equal(there.subject, 'Zu Hause');
+    assert.equal(there.toRecipients[0].emailAddress.address, 'ole@werft.example');
+    assert.equal(there.attachments.length, 1);
+    assert.equal(o.sent().length, 0);
+    await row(page, 'Zu Hause').dblclick();
+    await editor(page).waitFor();
+    await post(o, page);
+    assert.equal(o.sent().length, 1);
+    assert.equal(o.sent()[0].attachments[0].name, 'liste.txt');
+    await o.close();
+  });
+  await step('Freigegebenes Postfach öffnen, gesondert senden und wieder entfernen', async () => {
+    const o = await office();
+    o.team = createGraph({ now: () => o.at, tokens: (token) => o.live.get(token) === 'mira',
+      user: { id: 'team', displayName: 'Hafenbüro', mail: 'team@hafen.example', userPrincipalName: 'team@hafen.example' } });
+    o.team.deliver({ subject: 'Schlüssel für das Büro', from: recipient('ole@werft.example', 'Ole'),
+      body: { contentType: 'html', content: '<p>Nur für das Team</p>' } });
+    const page = await o.page();
+    page.setDefaultTimeout(7500);
+    await o.connect(page);
+    await page.click('[aria-label=Einstellungen]');
+    await clickText(page, 'Freigegebenes Postfach öffnen');
+    const d = lastDialog(page);
+    await d.getByLabel('Adresse des freigegebenen Postfachs').fill('mira@hafen.example');
+    await clickText(page, 'Weiter zu Microsoft');
+    await d.getByText('Diese Adresse ist bereits geöffnet.').waitFor();
+    await d.getByLabel('Adresse des freigegebenen Postfachs').fill('Team@hafen.example');
+    await d.getByLabel('Anzeigename').fill('Hafenbüro');
+    await accessible(page, 'Freigegebenes Postfach');
+    const back = page.waitForResponse(/\/token$/);
+    await clickText(page, 'Weiter zu Microsoft');
+    await back;
+    await o.synced(page);
+    await page.locator('section[aria-label="Hafenbüro"] .folder', { hasText: 'Posteingang' }).click();
+    await read(page, 'Schlüssel für das Büro');
+    assert.equal(await row(page, 'Planken für den Steg').count(), 0);
+    assert.equal(await model(page, (a) => a.online().filter((x) => a.linked(x)).length), 2);
+    assert.equal(await model(page, (a) => a.offered(a.online().find((x) => x.sharedBy)).length), 0);
+    await letter(page, { to: 'ole@werft.example', subject: 'Post vom Büro', text: 'Ist angekommen.' });
+    assert.match(await page.locator('#c-from').evaluate((e) => e.selectedOptions[0].textContent), /team@hafen[.]example/);
+    await page.setInputFiles('#c-files', { name: 'liste.txt', mimeType: 'text/plain', buffer: Buffer.from('Inhalt') });
+    await clickText(page, 'Im Postfach sichern');
+    await d.getByText(/Andere Personen mit Zugriff/).waitFor();
+    await clickText(page, 'Im Postfach sichern');
+    await row(page, 'Post vom Büro').dblclick();
+    await editor(page).waitFor();
+    assert.ok(o.team.all().some((m) => m.subject === 'Post vom Büro' && m.isDraft));
+    assert.ok(!o.mail.mira.all().some((m) => m.subject === 'Post vom Büro'));
+    await press(page);
+    await d.getByText(/Als Absender ist/).waitFor();
+    await clickText(page, 'Abbrechen');
+    assert.equal(o.team.outbound.length, 0);
+    await press(page);
+    await d.getByRole('button', { name: 'Senden', exact: true }).click();
+    await says(page, 'Wird in 10 Sekunden gesendet.');
+    await o.tick(10001);
+    await model(page, (a) => a.sync(true));
+    assert.equal(o.team.outbound.length, 1);
+    assert.equal(o.team.outbound[0].from.emailAddress.address, 'team@hafen.example');
+    assert.equal(o.team.outbound[0].attachments[0].name, 'liste.txt');
+    assert.equal(o.sent().length, 0);
+    await page.click('[aria-label=Einstellungen]');
+    await clickText(page, 'Mira Falk entfernen');
+    await d.getByText(/Separat geöffnet bleiben team@hafen[.]example/).waitFor();
+    await clickText(page, 'Abbrechen');
+    await clickText(page, 'Hafenbüro entfernen');
+    await clickText(page, 'Entfernen');
+    await page.waitForFunction(() => window.briefhafen.app.online().length === 1);
+    assert.equal(await model(page, (a) => a.online()[0].address), 'mira@hafen.example');
+    assert.equal(await model(page, (a) => a.linked(a.online()[0])), true);
+    assert.ok(o.team.all().some((m) => m.subject === 'Schlüssel für das Büro'));
+    await o.close();
+  });
+  await step('Wiedervorlage per Mailmenü, Uhrzeit, Ändern, Schlummern und Öffnen', async () => {
+    const page = await trial();
+    await read(page, 'Angebot 118');
+    await page.locator('.mail.open .more').first().click();
+    await page.click('.menu >> text=Wiedervorlage');
+    const d = lastDialog(page);
+    await d.getByLabel('Erinnern am').fill('2026-12-22T10:39');
+    await clickText(page, 'Speichern');
+    await d.locator('.dialog-error').getByText(/Zukunft/).waitFor();
+    await clickText(page, 'Morgen um 9');
+    assert.equal(await d.getByLabel('Erinnern am').inputValue(), '2026-12-23T09:00');
+    await accessible(page, 'Wiedervorlage');
+    await clickText(page, 'Speichern');
+    await row(page, 'Angebot 118').locator('[title="Wiedervorlage"]').waitFor();
+    await page.click('[aria-label=Einstellungen]');
+    await clickText(page, 'Wiedervorlagen');
+    await d.getByText('Angebot 118', { exact: false }).waitFor();
+    await clickText(page, 'Ändern');
+    await d.getByLabel('Erinnern am').fill('2026-12-22T10:45');
+    await clickText(page, 'Speichern');
+    await d.locator('.due-item').getByText(/10:45/).waitFor();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.clock.setFixedTime(new Date('2026-12-22T10:46:00'));
+    await model(page, (a) => a.paint());
+    await page.waitForSelector('.reminder >> text=Angebot 118');
+    await clickText(page, 'Fällige Erinnerungen ansehen');
+    await clickText(page, 'Schlummern');
+    await page.waitForSelector('.reminder', { state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await page.clock.setFixedTime(new Date('2026-12-22T10:56:01'));
+    await model(page, (a) => a.paint());
+    await clickText(page, 'Fällige Erinnerungen ansehen');
+    await clickText(page, 'Öffnen');
+    await page.waitForSelector('.subject-line h2 >> text=Angebot 118');
+    await clickText(page, 'Fällige Erinnerungen ansehen');
+    await clickText(page, 'Wegnehmen');
+    await page.waitForSelector('.reminder', { state: 'hidden' });
+    assert.equal(await model(page, (a) => a.remind.planned().length), 0);
+    await page.context().close();
+  });
   await step('Kategorien im Posteingang', async () => {
     const page = await trial();
     await read(page, 'Angebot 118');
@@ -3619,6 +3864,43 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await clickText(page, 'Speichern');
     await page.waitForSelector('.mail.open .mail-tags >> text=Verein');
     await page.waitForFunction(() => window.briefhafen.app.graph.all().some((m) => m.categories.includes('Bestellung')));
+    await page.context().close();
+  });
+  await step('Freie Zeit mit Gast und Raum ohne Einladung prüfen', async () => {
+    const page = await trial();
+    await openNew(page, 'calendar');
+    const d = lastDialog(page);
+    await d.getByLabel('Titel').fill('Vertraulich');
+    await d.getByLabel('Beginn', { exact: true }).fill('2027-01-26T10:00');
+    const until = d.locator('input[type=datetime-local]').nth(1);
+    await until.fill('2027-01-26T10:50');
+    await d.getByLabel('Teilnehmende').fill('bo@verein.example');
+    await d.getByText('Optionale Gäste und Räume').click();
+    await d.getByLabel('Raum oder Gerät').fill('kai@verein.example');
+    const panel = d.locator('.free-busy');
+    assert.equal(await panel.textContent(), '');
+    await clickText(page, 'Frei/Gebucht prüfen');
+    await page.waitForFunction(() => document.querySelector('.free-busy')?.textContent && !document.querySelector('.free-busy').textContent.includes('abgefragt'), null, { timeout: 3000 });
+    assert.match(await panel.textContent(), /kai@verein[.]example/);
+    assert.doesNotMatch(await d.locator('.send-note').textContent(), /false|null/);
+    assert.equal(await panel.getByText('Beschäftigt', { exact: true }).count(), 2);
+    await accessible(page, 'Freie Zeit');
+    await shot(page, 'freie-zeit');
+    await clickText(page, '10:30 Uhr');
+    assert.equal(await d.getByLabel('Beginn', { exact: true }).inputValue(), '2027-01-26T10:30');
+    assert.equal(await until.inputValue(), '2027-01-26T11:20');
+    assert.equal(await panel.textContent(), '');
+    await clickText(page, 'Frei/Gebucht prüfen');
+    await panel.getByText('kai@verein.example').waitFor();
+    assert.match(await panel.textContent(), /Alle sind frei/);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fits(page, 'Freie Zeit auf dem Telefon');
+    await d.getByLabel('Teilnehmende').fill('falsch');
+    assert.equal(await panel.textContent(), '');
+    await clickText(page, 'Frei/Gebucht prüfen');
+    await panel.getByText(/Adressen/).waitFor();
+    assert.equal(await model(page, (a) => a.graph.mailed.length), 0);
+    assert.equal(await model(page, (a) => a.model.all('jobs').length), 0);
     await page.context().close();
   });
   await step('Termin anlegen, Gäste, ändern und absagen', async () => {

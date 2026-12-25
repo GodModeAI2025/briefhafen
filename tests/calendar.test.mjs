@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { office, calls, NOW } from './helpers.mjs';
 import { dayOf, instant, repeatFor, wall } from '../src/core/times.js';
-import { toGraphEvent } from '../src/mail/calendar.js';
+import { getSchedule, toGraphEvent } from '../src/mail/calendar.js';
 
 const at = (text) => instant(text, 'Europe/Berlin');
 const berlin = (dateTime) => ({ dateTime, timeZone: 'W. Europe Standard Time' });
@@ -11,6 +11,45 @@ const guest = (address, name = '') => ({ name, address, kind: 'required' });
 const asked = (address) => ({ type: 'required', status: { response: 'none', time: '0001-01-01T00:00:00Z' }, emailAddress: { name: address, address } });
 const main = (t) => t.graph.mainCalendar();
 const plan = (t, more) => ({ calendar: main(t), title: 'Besprechung', start: at('2026-12-28T10:00'), end: at('2026-12-28T11:00'), ...more });
+
+test('Frei oder belegt mit Gast und Raum, ohne Betreff oder Nachricht nach außen', async () => {
+  const t = await office();
+  t.graph.addEvent({ subject: 'Vertraulich', start: berlin('2026-12-28T10:45:00'), end: berlin('2026-12-28T11:30:00') });
+  const x = plan(t, { people: [guest('bo@verein.example'), { ...guest('raum@verein.example'), kind: 'resource' }], zone: 'Europe/Berlin' });
+  const r = await t.areas.calendar.schedule(x);
+  assert.deepEqual(r.rows.map((v) => v.address), ['mira@hafen.example', 'bo@verein.example', 'raum@verein.example']);
+  assert.equal(r.rows[0].status, 'Beschäftigt');
+  assert.equal(r.slots[0], at('2026-12-28T11:30'));
+  assert.equal(r.slots.length, 3);
+  assert.ok(!JSON.stringify(r).includes('Vertraulich'));
+  assert.deepEqual(calls(t.graph), ['POST /me/calendar/getSchedule']);
+  assert.deepEqual(t.graph.mailed, []);
+  await assert.rejects(t.areas.calendar.schedule({ ...x, people: Array.from({ length: 20 }, (_, i) => guest(i + '@verein.example')) }), /20/);
+  await assert.rejects(t.areas.calendar.schedule({ ...x, people: [guest('falsch')] }), /Adresse/);
+  await assert.rejects(t.areas.calendar.schedule({ ...x, end: x.start }), /Dauer/);
+  assert.deepEqual(calls(t.graph), []);
+});
+
+test('Teilantwort und unbekannte Zeitfenster ergeben keine vermeintlich freien Termine', async () => {
+  const account = { address: 'a@verein.example' };
+  const x = { start: NOW, end: NOW + 56 * 60000, title: 'Privat', zone: 'Europe/Berlin', people: [guest('b@verein.example')] };
+  let guestAnswer;
+  const client = { call: async (method, path, { body }) => {
+    assert.deepEqual(Object.keys(body).sort(), ['availabilityViewInterval', 'endTime', 'schedules', 'startTime']);
+    assert.equal(body.startTime.timeZone, 'UTC');
+    return { value: [{ scheduleId: 'A@verein.example', availabilityView: '0'.repeat(96) }, ...guestAnswer] };
+  } };
+  for (const extra of [[], [{ error: { message: 'Nicht zugänglich' } }], [{ availabilityView: '00' }], [{ availabilityView: '0'.repeat(95) + '?' }]]) {
+    guestAnswer = extra.map((e) => ({ scheduleId: 'b@verein.example', ...e }));
+    const r = await getSchedule(client, account, x);
+    assert.deepEqual([r.rows[0].status, r.rows[1].status, r.slots], ['Frei', 'Unbekannt', []]);
+  }
+  guestAnswer = [{ scheduleId: 'b@verein.example', availabilityView: '0'.repeat(11) + '1' + '0'.repeat(84) }];
+  const r = await getSchedule(client, account, x);
+  assert.equal(r.rows[1].status, 'Mit Vorbehalt');
+  assert.equal(r.slots[0], NOW + 3600000);
+  await assert.rejects(getSchedule(client, { ...account, personal: true }, x), /privat/);
+});
 const invited = (t, more) =>
   t.graph.addEvent({
     subject: 'Werkstatt', start: berlin('2026-12-29T14:00:00'), end: berlin('2026-12-29T15:00:00'), isOrganizer: false, organizer: { name: 'Ole Tamm', address: 'ole@werft.example' },

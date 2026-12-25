@@ -34,6 +34,7 @@ Zusätzliche Rechte werden erst beim Einschalten des jeweiligen Bereichs angefor
 | Kurznotizen | [`ShortNotes.ReadWrite`](https://learn.microsoft.com/en-us/graph/api/note-get?view=graph-rest-1.0) |
 | OneNote zum Lesen | `Notes.Read` |
 | [Regeln](https://learn.microsoft.com/en-us/graph/api/mailfolder-post-messagerules?view=graph-rest-1.0) und [automatische Antworten](https://learn.microsoft.com/en-us/graph/api/user-update-mailboxsettings?view=graph-rest-1.0) | `MailboxSettings.ReadWrite` |
+| Freigegebenes Postfach unter einem Arbeits- oder Schulkonto | `Mail.ReadWrite.Shared` und `Mail.Send.Shared` |
 
 Das Ausschalten entfernt die örtlichen Daten dieses Bereichs und stoppt die Nutzung in Briefhafen. Zum Widerruf einer erteilten Microsoft-Berechtigung verwende die Kontoverwaltung von Microsoft. Wenn die IT den Zugriff einschränkt, gilt diese Einschränkung weiterhin.
 
@@ -73,6 +74,15 @@ Die Anmeldung gehört zu dem Tab, in dem du sie gemacht hast. Schließt du ihn, 
 | Microsoft kennt diese Client-ID oder den Mandanten nicht (AADSTS700016, 90002) | Vertippt, oder der Eintrag liegt in einem anderen Verzeichnis. |
 | Die Anmeldung ist abgelaufen (AADSTS700084 und andere) | „Verbinden“ drücken. |
 
+## Freigegebenes Postfach
+
+1. Melde dich mit deinem persönlichen Arbeits- oder Schulkonto an und öffne die Einstellungen. Für den Zugriff auf das ganze gemeinsame Postfach brauchst du Vollzugriff in Exchange. Zum Versenden kommt „Senden als“ oder „Senden im Auftrag von“ hinzu. Die Zustimmung zur App allein erteilt keine dieser Freigaben.
+2. Wähle „Freigegebenes Postfach öffnen“. Gib die Hauptadresse des Postfachs an. Briefhafen verwendet sie zugleich als Anmeldenamen des Postfachs (UPN). Abweichende Anmeldenamen und reine Aliasadressen sind noch nicht unterstützt.
+3. Bestätige bei Microsoft deine eigene Identität. Das gemeinsame Postfach erhält eine getrennte Anmeldung und eigene lokale Ordner. Die beiden Graph-Rechte umfassen die für diese Identität freigegebene Post. Die App richtet ihre Anfragen an das ausgewählte Postfach.
+4. Prüfe den Absender und zunächst mit einer Testmail, wo Exchange die gesendete Nachricht ablegt und wen der Empfänger als Absender sieht. Das hängt von den Freigaben und den Einstellungen der Organisation ab. Teste große Anhänge vor dem Einsatz gesondert.
+
+Microsoft beschreibt den [Zugriff auf geteilte Nachrichten](https://learn.microsoft.com/en-us/graph/outlook-share-messages-folders) und [den Versand im Auftrag anderer](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user). Die [Frei/Gebucht-Abfrage](https://learn.microsoft.com/en-us/graph/api/calendar-getschedule?view=graph-rest-1.0) verwendet die Kalenderfreigabe des eigenen Arbeits- oder Schulkontos.
+
 ## Wieder trennen
 
-„Entfernen“ in den Einstellungen löscht die Kopie in diesem Browser und vergisst die Anmeldung. Das Postfach bleibt, wie es ist. Soll Briefhafen gar keinen Zugang mehr bekommen, lösche den Eintrag unter „App registrations“ oder lass es die IT tun.
+„Entfernen“ in den Einstellungen löscht die Kopie in diesem Browser und vergisst die Anmeldung dieses Postfachs. Separat verbundene gemeinsame Postfächer musst du einzeln entfernen. Schließe auch alte Tabs. Die Postfächer bei Microsoft bleiben erhalten. Zum Widerruf von Rechten nutze die Microsoft-Kontoverwaltung oder frage die IT.

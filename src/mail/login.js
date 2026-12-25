@@ -2,7 +2,9 @@
 const HOST = 'https://login.microsoftonline.com/';
 const PERSONAL = '9188040d-6c67-4c5b-b112-36a304b66dad';
 // What the mail needs, asked for at the first sign-in. Renewed with exactly what was given, never with more.
-const BASE = ['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Mail.ReadWrite', 'Mail.Send'];
+const SIGN_IN = ['openid', 'profile', 'email', 'offline_access'];
+const BASE = [...SIGN_IN, 'User.Read', 'Mail.ReadWrite', 'Mail.Send'];
+const SHARED = ['Mail.ReadWrite.Shared', 'Mail.Send.Shared'];
 // One right per area, asked for only when somebody switches the area on. An organisation may refuse any of them.
 export const RIGHTS = {
   calendar: 'Calendars.ReadWrite',
@@ -61,7 +63,14 @@ const plain = (scope) => {
   return text.toLowerCase().split(/\s+/).map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//, '')).filter(Boolean).join(' ');
 };
 export const areasIn = (scope) => Object.keys(RIGHTS).filter((a) => plain(scope).split(' ').includes(RIGHTS[a].toLowerCase()));
-const asking = (areas) => [...BASE, ...Object.keys(RIGHTS).filter((a) => areas.includes(a)).map((a) => RIGHTS[a])].join(' ');
+const asking = (areas, account) => account?.sharedBy ? [...SIGN_IN, ...SHARED].join(' ') : [...BASE, ...Object.keys(RIGHTS).filter((a) => areas.includes(a)).map((a) => RIGHTS[a])].join(' ');
+// A tab running 0.2 must not mistake a delegated token for a personal one.
+const accessKey = (account) => (account.sharedBy ? 'shared.' : '') + account.key;
+function requireShared(account, scope) {
+  if (account.sharedBy && !SHARED.every((s) => scope.split(' ').includes(s.toLowerCase()))) {
+    throw new LoginError('Die Freigabe für Lesen, Ändern und Senden im gemeinsamen Postfach fehlt.');
+  }
+}
 
 // areas: those that are switched on and come along. area: the one somebody just switched on.
 // Nothing here is changed before the person leaves: from some refusals Microsoft does not send anybody back.
@@ -71,18 +80,19 @@ export async function start(account, { storage = sessionStorage, go = (u) => loc
   const state = random();
   const nonce = random();
   const challenge = url64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-  storage.setItem(PENDING, JSON.stringify({ verifier, state, nonce, redirect, at: now, account, area, scope: asking([...areas, area]) }));
+  const scope = asking([...areas, area], account);
+  storage.setItem(PENDING, JSON.stringify({ verifier, state, nonce, redirect, at: now, account, area, scope }));
   const q = new URLSearchParams({
     client_id: account.clientId,
     response_type: 'code',
     redirect_uri: redirect,
     response_mode: 'fragment',
-    scope: asking([...areas, area]),
+    scope,
     state,
     nonce,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    ...(account.address ? { login_hint: account.address } : { prompt: 'select_account' }),
+    ...(account.address ? { login_hint: account.sharedBy || account.address } : { prompt: 'select_account' }),
   });
   go(HOST + account.tenant + '/oauth2/v2.0/authorize?' + q);
 }
@@ -150,18 +160,22 @@ async function redeem(pending, q, { storage, fetch, now }) {
   const c = claims(data.id_token || '');
   if (c.nonce !== pending.nonce || c.aud?.toLowerCase() !== account.clientId.toLowerCase())
     throw new LoginError('Die Antwort von Microsoft passt nicht zu dieser Anmeldung.');
-  const identity = c.tid + '.' + (c.oid || c.sub);
-  if (account.identity && account.identity !== identity)
+  const principal = c.tid + '.' + (c.oid || c.sub);
+  const identity = account.sharedBy ? principal + '|' + account.address.toLowerCase() : principal;
+  if (account.sharedBy && (!account.identity || c.tid === PERSONAL)) throw new LoginError('Für gemeinsame Postfächer ist ein Arbeits- oder Schulkonto erforderlich.');
+  if (account.identity && account.identity !== (account.key ? identity : principal))
     throw new LoginError('Angemeldet hat sich ' + (c.preferred_username || 'ein anderes Konto') + ', dieses Postfach gehört aber zu ' + account.address + '.');
+  requireShared(account, data.scope);
   const key = account.key || 'ms-' + url64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity)))).slice(0, 16);
+  const access = accessKey({ ...account, key });
   // With an area alone nobody can fetch mail. Then the old keys are worth more than the new ones.
-  const right = data.scope.split(' ').includes('mail.readwrite') || !storage.getItem(TOKENS + key);
-  if (right) keep(storage, key, data, now);
+  const right = !!account.sharedBy || data.scope.split(' ').includes('mail.readwrite') || !storage.getItem(TOKENS + access);
+  if (right) keep(storage, access, data, now);
   return {
     ...account,
     ...(area && { area }),
     asked: areasIn(pending.scope),
-    scope: right ? data.scope : plain(scopeIn(storage, key)),
+    scope: right ? data.scope : plain(scopeIn(storage, access)),
     key,
     kind: 'graph',
     identity,
@@ -175,26 +189,29 @@ const stored = (storage, key) => JSON.parse(storage.getItem(TOKENS + key) || 'nu
 // Keys from version 0.1 carry no list, they were given for the mail alone.
 const scopeIn = (storage, key) => stored(storage, key)?.scope || asking([]);
 // The areas this tab may fetch. Another tab may hold keys with more or fewer rights for the same mailbox.
-export const allowed = (account, storage = sessionStorage) => (stored(storage, account.key) ? areasIn(scopeIn(storage, account.key)) : []);
+export const allowed = (account, storage = sessionStorage) => (!account.sharedBy && stored(storage, account.key) ? areasIn(scopeIn(storage, account.key)) : []);
 
 // Tokens live in this tab only and disappear when it closes.
 export function tokenSource(account, { storage = sessionStorage, fetch = globalThis.fetch.bind(globalThis), now = () => Date.now() } = {}) {
   let running = null;
-  const read = () => stored(storage, account.key);
+  const key = accessKey(account);
+  const read = () => stored(storage, key);
   const renew = async () => {
     const t = read();
     if (!t?.refresh) throw new LoginError('Dieses Postfach ist in diesem Tab noch nicht verbunden.');
-    const areas = areasIn(scopeIn(storage, account.key));
-    const ask = (areas) => exchange(account, asking(areas), { grant_type: 'refresh_token', refresh_token: t.refresh }, fetch);
+    const areas = allowed(account, storage);
+    const ask = (areas) => exchange(account, asking(areas, account), { grant_type: 'refresh_token', refresh_token: t.refresh }, fetch);
     try {
       // A right that was taken back must not cost the mail its keys. So once more with the mail alone before anything is thrown away.
       const data = await ask(areas).catch((e) => {
         if (e.kind !== 'login' || !areas.length) throw e;
         return ask([]);
       });
-      keep(storage, account.key, { refresh_token: t.refresh, ...data }, now());
+      requireShared(account, data.scope);
+      if (read()?.refresh !== t.refresh) throw new LoginError('Die Anmeldung hat sich zwischenzeitlich geändert.');
+      keep(storage, key, { refresh_token: t.refresh, ...data }, now());
     } catch (e) {
-      if (e.kind === 'login') storage.removeItem(TOKENS + account.key);
+      if (e.kind === 'login' && read()?.refresh === t.refresh) storage.removeItem(TOKENS + key);
       throw e;
     }
   };
@@ -204,5 +221,5 @@ export function tokenSource(account, { storage = sessionStorage, fetch = globalT
     return read().access;
   };
 }
-export const connected = (account, storage = sessionStorage) => !!storage.getItem(TOKENS + account.key);
-export const forget = (account, storage = sessionStorage) => storage.removeItem(TOKENS + account.key);
+export const connected = (account, storage = sessionStorage) => !!storage.getItem(TOKENS + accessKey(account));
+export const forget = (account, storage = sessionStorage) => storage.removeItem(TOKENS + accessKey(account));

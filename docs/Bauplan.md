@@ -1,4 +1,4 @@
-# Bauplan für Briefhafen 0.2
+# Bauplan für Briefhafen 0.3
 
 Der Unterbau in `src/core` und `src/mail` steht und ist getestet. Dieser Plan beschreibt die Oberfläche und den Bau zur einen Datei. Wo er falsch oder unklug ist, gilt die kleinste sinnvolle Abweichung, und sie wird hier eingetragen.
 
@@ -273,3 +273,29 @@ Knöpfe, Menüs, Tasten, die Übersicht mit `?` und die Karten der Startseite ko
 Änderungen an Ordnern, Posteingangsregeln und automatischen Antworten gehen direkt an Microsoft. Beim Löschen eines Ordners prüft die Oberfläche noch einmal dessen Namen, Belegung und Unterordner. Externe Antworten brauchen eine Bestätigung. Neue Regeln verwenden eine gezielte Absender- oder Betreffbedingung. Aktionen wie Weiterleitungen sind nicht Teil des Editors.
 
 Der Test `tests/ui.mjs` läuft gegen eine lokale Nachbildung mit erfundenen Nachrichten und blockiert externe Anfragen. Einladungen werden dort nur protokolliert. Die echte Zustellung und die Übernahme der Einstellungen durch einen produktiven Mandanten bleiben separat zu prüfen.
+
+## Änderungen in 0.3
+
+### Postfachentwurf und Versand
+
+Beim Tippen speichert `src/ui/compose.js` weiterhin nur im Browser. Erst nach der Bestätigung von „Im Postfach sichern“ übergibt das Schreibfenster einen Entwurf unter der Postfachsperre an `saveDraft` in `src/mail/sync.js`. Ein Entwurf ohne Empfänger ist zulässig. Dateien müssen vollständig gelesen sein.
+
+`keep` und `send` in `src/mail/outbox.js` verwenden dieselbe Vorbereitung einschließlich Zitaten, Bildern, Prüfung der Dateiliste und Vergleich der Version. Beim Sichern bleibt der Zwischenstand im Speicher des Aufrufs. Die Warteschlange bleibt unberührt. Nur der Versandweg setzt `attemptedAt` und ruft `/send` auf. Eine Unterbrechung kann einen unvollständigen Entwurf bei Microsoft hinterlassen. Die lokale Fassung bleibt dann verfügbar. Es gibt keinen automatischen zweiten Versuch, diesen Entwurf anzulegen.
+
+Nach dem Schreiben liest Briefhafen Kennung, `isDraft`, `changeKey`, Inhalt und Adressen vom Dienst zurück. Dann wird die Liste aktualisiert und der alte Nachrichtentext aus dem Zwischenspeicher entfernt. Die lokale Arbeitsfassung fällt nur weg, wenn Kontokennung, Revision, Tab und Zustand noch passen. `REMOVE` in `src/core/store.js` verbindet die letzte Prüfung und das Löschen in einer Transaktion. Gleichzeitige Änderungen direkt bei Microsoft zwischen Prüfung und Schreiben bleiben möglich. Öffne denselben Postfachentwurf möglichst nacheinander.
+
+Microsoft dokumentiert [Anlegen](https://learn.microsoft.com/en-us/graph/api/user-post-messages?view=graph-rest-1.0), [Bearbeiten](https://learn.microsoft.com/en-us/graph/api/message-update?view=graph-rest-1.0) und [Versenden](https://learn.microsoft.com/en-us/graph/api/message-send?view=graph-rest-1.0) als getrennte Schritte. Die Annahme eines Auftrags bestätigt keine Zustellung.
+
+### Persönliche und freigegebene Post
+
+`src/mail/login.js` bindet die Freigabe an die bereits angemeldete Identität und die Zieladresse. Eigene Sitzungsschlüssel verhindern, dass ein Tab mit 0.2 die Freigabe für eine gewöhnliche Anmeldung hält. `src/mail/graph.js` legt das Ziel auch für Folgeadressen und die Teile eines Sammelaufrufs fest. Weist die zurückgelesene Nachricht einen anderen Absender aus, bricht der Versand ab. Das [Handbuch zur Anmeldung](Anmeldung.md#freigegebenes-postfach) nennt die nötigen Rechte und die Grenzen der Adressauflösung.
+
+### Wiedervorlagen und freie Zeit
+
+`src/core/remind.js` hält die Zeit einer Wiedervorlage getrennt von der Nachricht. Der alte Termin muss beim Ändern und Entfernen noch gelten. Nur ein Tab kann die Meldung beanspruchen. Für eine Aufgabe in Microsoft To Do ist weiterhin eine eigene Aktion nötig.
+
+Die [Frei/Gebucht-Abfrage](https://learn.microsoft.com/en-us/graph/outlook-get-free-busy-schedule) in `src/mail/calendar.js` übermittelt bis zu 20 Adressen einschließlich des eigenen Kontos. Sie verwendet nur die Belegung in Fünf-Minuten-Schritten. Fehlt ein Ergebnis oder ist es widersprüchlich, entfällt ein Vorschlag. Das Formular verwirft veraltete Antworten nach einer Änderung der Gäste oder des Zeitraums. Eine freie Zeit zu übernehmen ändert nur den Formularinhalt.
+
+### Umstieg
+
+Die Datenbank bleibt auf Version 2. `tests/ui.mjs` lädt die ausgelieferte Seite aus `593deb2` und die neue Produktivdatei unter derselben Adresse. Der alte Tab bleibt offen. Beide bearbeiten nacheinander einen Entwurf mit Anhang. Der Test vergleicht Signatur und Dateiinhalt und prüft, dass keine Mail versendet wird. Die Nachbildung des Dienstes verwendet ausschließlich erfundene Konten.

@@ -1,7 +1,7 @@
 // The calendar of one mailbox. Microsoft has no list of changes for all calendars together, so windows of time are read whole.
 import { keyOf } from '../core/model.js';
 import { jobsOf, one } from '../core/jobs.js';
-import { addDays, addMonths, dayOf, daysBetween, dayStart, dayToGraph, fromGraph as moment, ianaZone, localZone, monthOf, movedRepeat, tidyRepeat, toGraph, windowsZone } from '../core/times.js';
+import { addDays, addMonths, dayOf, daysBetween, dayStart, dayToGraph, fromGraph as moment, ianaZone, instant, localZone, monthOf, movedRepeat, tidyRepeat, toGraph, wall, windowsZone } from '../core/times.js';
 import { validAddress } from './outbox.js';
 import { clean } from './check.js';
 import { QUIET, alike, at, differing, gather, link, missing, person, sorted } from './read.js';
@@ -150,6 +150,41 @@ export function calendarRules(model) {
       return { ...none, people: [...after, ...before.filter(lacks(after))] };
     },
   };
+}
+
+// /getSchedule can also return private appointment details. Read only the merged free/busy slots.
+export async function getSchedule(client, account, { start, end, zone, people }) {
+  if (account.personal) throw Error('Microsoft stellt die Frei/Gebucht-Abfrage für private Konten nicht bereit.');
+  const schedules = [...new Set([account.address, ...people.map((p) => p.address)].map((s) => s.trim().toLowerCase()))];
+  if (!schedules.every(validAddress)) throw Error('Prüfe die Adressen der Gäste und Räume.');
+  if (schedules.length > 20) throw Error('Höchstens 20 Adressen einschließlich deines Kontos lassen sich zusammen prüfen.');
+  const step = 5 * 60000;
+  const need = Math.ceil((end - start) / step);
+  if (!Number.isFinite(start) || !Number.isFinite(need) || need < 1 || need > 288) throw Error('Wähle für diese Prüfung eine Dauer zwischen einer Minute und 24 Stunden.');
+  const count = Math.max(96, need);
+  const body = { schedules, startTime: toGraph(start, 'UTC'), endTime: toGraph(start + count * step, 'UTC'), availabilityViewInterval: 5 };
+  const data = await client.call('POST', '/me/calendar/getSchedule', { body, repeat: true, immutable: false, patient: false });
+  const answer = Array.isArray(data?.value) ? data.value : [];
+  const views = schedules.map((s) => {
+    const matches = answer.filter((v) => typeof v?.scheduleId === 'string' && v.scheduleId.toLowerCase() === s);
+    const view = matches[0]?.availabilityView;
+    return matches.length === 1 && !matches[0].error && typeof view === 'string' && view.length === count && /^[0123]+$/.test(view) ? view : null;
+  });
+  const rows = schedules.map((address, i) => {
+    const range = views[i]?.slice(0, need);
+    const status = !range ? 'Unbekannt' : range.includes('3') ? 'Abwesend' : range.includes('2') ? 'Beschäftigt' : range.includes('1') ? 'Mit Vorbehalt' : 'Frei';
+    return { address, status };
+  });
+  const slots = [];
+  const local = ianaZone(zone) || zone || localZone();
+  for (let i = 3; i + need <= count && slots.length < 3; i += 3) {
+    const at = start + i * step;
+    if (dayOf(at, local) !== dayOf(start, local)) break;
+    // At the autumn clock change the input field can represent only one occurrence of the same hour.
+    if (views.every((v) => v && /^0+$/.test(v.slice(i, i + need))) &&
+        [at, at + end - start].every((t) => instant(wall(t, local), local) === t)) slots.push(at);
+  }
+  return { rows, slots };
 }
 
 export function createCalendar({ model, account, client, now = () => Date.now() }) {
@@ -360,5 +395,5 @@ export function createCalendar({ model, account, client, now = () => Date.now() 
       return { bodies: { del: text }, ...(wide && c && { calendars: { put: [{ ...c, dirty: true }] } }) };
     },
   };
-  return { ...area, read, covered, series, text, ofMail: async (mail) => store(await ofMail(mail)), trouble: shared, jobs: () => jobsOf(model, id, 'calendar') };
+  return { ...area, read, covered, series, text, schedule: (x) => getSchedule(client, account, x), ofMail: async (mail) => store(await ofMail(mail)), trouble: shared, jobs: () => jobsOf(model, id, 'calendar') };
 }

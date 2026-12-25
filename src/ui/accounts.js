@@ -4,6 +4,7 @@ import { keyOf } from '../core/model.js';
 import { OWNED } from '../core/store.js';
 import { clearMarks } from '../core/remind.js';
 import { areasOn, waiting } from '../mail/areas.js';
+import { validAddress } from '../mail/outbox.js';
 import { RIGHTS, allowed, start, forget, canSignIn, redirectAddress, validClient, validTenant } from '../mail/login.js';
 
 const SCOPES = ['User.Read', 'Mail.ReadWrite', 'Mail.Send'];
@@ -37,8 +38,8 @@ export function createAccounts(app) {
     if (!canSignIn()) return elsewhere();
     if (account) {
       toast('Weiter zu Microsoft', null, 20);
-      const { key, identity, address, name, clientId, tenant } = account;
-      return go({ key, identity, address, name, clientId, tenant }, { area, areas: areasOn(account) });
+      const { key, identity, address, name, clientId, tenant, sharedBy } = account;
+      return go({ key, identity, address, name, clientId, tenant, sharedBy }, { area, areas: areasOn(account) });
     }
     const known = app.model.setting('client', {});
     const client = h('input', { type: 'text', value: known.clientId || '', placeholder: '00000000-0000-0000-0000-000000000000', autocomplete: 'off', spellcheck: 'false', required: true });
@@ -66,7 +67,30 @@ export function createAccounts(app) {
       ready: () => client.focus(),
     });
   }
-  // Switches an area of a mailbox on or off for a person: says first what Microsoft will ask or what gets lost. false: left as it was.
+  async function shared(owner) {
+    if (!canSignIn()) return elsewhere();
+    const address = h('input', { type: 'text', inputmode: 'email', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+    const label = h('input', { type: 'text', autocomplete: 'off', maxlength: 120 });
+    return dialog({
+      title: 'Freigegebenes Postfach öffnen',
+      body: h('div', { class: 'connect' },
+        h('p', {}, 'Melde dich bei Microsoft mit ', h('b', {}, owner.address), ' an. Dieses Konto braucht in Exchange Vollzugriff sowie zum Senden das Recht „Senden als“ oder „Senden im Auftrag von“.'),
+        field('Adresse des freigegebenen Postfachs', address, 'Die Hauptadresse muss zugleich der Anmeldename des Postfachs sein.'),
+        field('Anzeigename', label, 'Optional, zum Beispiel „Vereinsbüro“'),
+        h('p', { class: 'soft' }, 'Briefhafen fragt dafür Mail.ReadWrite.Shared und Mail.Send.Shared an. Diese Rechte umfassen die für dich freigegebene Post. Die örtliche Kopie und die Anmeldung sind getrennt. Das Entfernen deines eigenen Kontos entfernt das gemeinsame Postfach nicht.')),
+      buttons: [
+        { label: 'Abbrechen', cancel: true },
+        { label: 'Weiter zu Microsoft', main: true, run: async () => {
+          const target = address.value.trim().toLowerCase();
+          if (!validAddress(target) || target.length > 254) throw Error('Gib eine gültige Postfachadresse an.');
+          if (app.own().includes(target)) throw Error('Diese Adresse ist bereits geöffnet.');
+          if (!app.model.get('accounts', owner.key)) throw Error('Dein Konto ist nicht mehr verfügbar.');
+          const { identity, clientId, tenant } = owner;
+          await go({ identity, clientId, tenant, address: target, name: label.value.trim() || 'Gemeinsames Postfach', sharedBy: owner.address });
+        } },
+      ], ready: () => address.focus(),
+    });
+  }
   async function turn(account, area, on) {
     const { name } = app.AREAS[area];
     if (!on) {
@@ -138,7 +162,9 @@ export function createAccounts(app) {
     const text = account.kind === 'file'
       ? 'Die geöffneten Mails verschwinden aus diesem Browser. Deine Dateien auf der Platte bleiben, wie sie sind.'
       : 'Gelöscht wird nur die Kopie in diesem Browser. Das Postfach bei Microsoft bleibt, wie es ist.';
-    if (!(await ask(`„${account.name}“ entfernen?`, text + (lost.length ? ' Verloren gehen dabei: ' + lost.join(', ') + '.' : ''), 'Entfernen', { danger: true }))) return false;
+    const shared = model.all('accounts').filter((a) => a.sharedBy && a.sharedBy === account.address);
+    const others = shared.length ? ' Separat geöffnet bleiben ' + shared.map((a) => a.address).join(', ') + '. Entferne diese Postfächer bei Bedarf einzeln.' : '';
+    if (!(await ask(`„${account.name}“ entfernen?`, text + others + (lost.length ? ' Verloren gehen dabei: ' + lost.join(', ') + '.' : ''), 'Entfernen', { danger: true }))) return false;
     // Without a token a running sync stops at its next request and hands over the lock, one in another tab after the page it is reading.
     if (!app.trial) forget(account), app.calls.postMessage(account.key);
     await app.alone(account.key, async () => {
@@ -173,5 +199,5 @@ export function createAccounts(app) {
   app.register({
     connect: { label: 'Microsoft-Konto verbinden', area: '*', hint: 'Microsoft 365 oder Outlook.com, mit einer eigenen Client-ID. Wie du sie bekommst, steht dabei.', icon: 'log-in', when: () => !app.trial, run: () => connect() },
   });
-  return { connect, turn, remove, wipe };
+  return { connect, shared, turn, remove, wipe };
 }
