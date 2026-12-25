@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { start, finish, tokenSource, explain, canSignIn, validTenant, connected } from '../src/mail/login.js';
+import { start, finish, tokenSource, explain, canSignIn, validTenant, connected, allowed } from '../src/mail/login.js';
 
 const box = () => {
   const m = new Map();
@@ -97,4 +97,134 @@ test('Fehlernummern in Sätzen', () => {
   assert.ok(canSignIn(new URL('http://localhost:4199/')) && canSignIn(new URL('https://x.example/')));
   assert.ok(!canSignIn(new URL('file:///x/index.html')) && !canSignIn(new URL('http://127.0.0.1/')));
   assert.ok(validTenant('firma.example') && !validTenant('../x') && !validTenant('a/b'));
+});
+
+// ---- rights per area ----
+const TOKENS = 'briefhafen.tokens.';
+const known = { ...account, key: 'k', identity: 't.o', address: 'mira@hafen.example' };
+const held = (storage, key = 'k') => JSON.parse(storage.getItem(TOKENS + key));
+const old = (storage, more = {}, key = 'k') => storage.setItem(TOKENS + key, JSON.stringify({ access: 'alt', refresh: 'R1', until: 1e12, ...more }));
+const MAIL = 'openid profile email offline_access User.Read Mail.ReadWrite Mail.Send';
+async function ask(a, options, storage) {
+  let url;
+  await start(a, { storage, go: (u) => (url = new URL(u)), redirect: 'http://localhost:4199/', now: 0, ...options });
+  return url.searchParams;
+}
+
+test('Bereich dazu: gefragt wird nach der Post, den eingeschalteten und dem einen neuen Bereich, nach keinem weiteren', async () => {
+  const storage = box();
+  old(storage);
+  const q = await ask(known, { areas: ['contacts'], area: 'calendar' }, storage);
+  assert.equal(q.get('scope'), MAIL + ' Calendars.ReadWrite Contacts.ReadWrite');
+  assert.equal(held(storage).refresh, 'R1', 'die alten Schlüssel bleiben, bis die neuen da sind');
+  let sent;
+  const a = await finish({
+    storage, now: 0, hash: back(q), clean() {},
+    fetch: async (u, o) => ((sent = new URLSearchParams(o.body)), answer(200, { ...good(q), refresh_token: 'R2', scope: 'https%3A%2F%2Fgraph.microsoft.com%2FMail.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2Fcalendars.readwrite Contacts.ReadWrite User.Read' })()),
+  });
+  assert.equal(sent.get('scope'), q.get('scope'), 'eingelöst wird mit denselben Rechten');
+  assert.deepEqual([a.area, a.asked], ['calendar', ['calendar', 'contacts']]);
+  assert.equal(a.scope, 'mail.readwrite calendars.readwrite contacts.readwrite user.read');
+  assert.deepEqual(allowed(known, storage), ['calendar', 'contacts']);
+  assert.equal(held(storage).refresh, 'R2');
+});
+
+test('Erste Anmeldung wie bisher: nur die Rechte der Post, ohne Liste in der Antwort gelten die gefragten', async () => {
+  const { storage, q } = await begin();
+  assert.equal(q.get('scope'), MAIL);
+  const a = await finish({ storage, now: 0, hash: back(q), clean() {}, fetch: answer(200, good(q)) });
+  assert.equal(a.scope, MAIL.toLowerCase());
+  assert.equal('area' in a, false);
+  assert.deepEqual(allowed(a, storage), []);
+});
+
+test('Absage für einen Bereich: die Schlüssel der Post bleiben unberührt, auf jedem der vier Wege', async () => {
+  const denied = { state: '', error: 'access_denied', error_description: 'AADSTS65004: x' };
+  // extra: with fewer rights it would work. That helps nobody whose net is gone or who took the wrong account.
+  for (const [name, reply, hash, extra] of [
+    ['abgelehnt', () => assert.fail('kein Abruf erwartet'), (q) => '#' + new URLSearchParams({ ...denied, state: q.get('state') }), true],
+    ['beim Einlösen verweigert', answer(400, { error: 'invalid_grant', error_description: 'AADSTS65001: x' }), back, true],
+    ['Störung', answer(503, { error: 'x' }), back, false],
+    ['falsches Konto', null, back, false],
+  ]) {
+    const storage = box();
+    old(storage);
+    const before = storage.getItem(TOKENS + 'k');
+    const q = await ask(known, { area: 'tasks' }, storage);
+    await assert.rejects(
+      finish({ storage, now: 0, hash: hash(q), clean() {}, fetch: reply || answer(200, good(q, { oid: 'jemand' })) }),
+      (e) => e.area === 'tasks' && e.account.key === 'k' && e.extra === extra,
+      name,
+    );
+    assert.equal(storage.getItem(TOKENS + 'k'), before, name);
+  }
+});
+
+test('Antwort ohne das Recht der Post: die alten Schlüssel sind mehr wert', async () => {
+  const storage = box();
+  old(storage, { scope: 'mail.readwrite mail.send' });
+  const q = await ask(known, { area: 'tasks' }, storage);
+  const a = await finish({ storage, now: 0, hash: back(q), clean() {}, fetch: answer(200, { ...good(q), scope: 'Tasks.ReadWrite' }) });
+  assert.equal(held(storage).access, 'alt');
+  assert.equal(a.scope, 'mail.readwrite mail.send', 'das neue Recht gibt es damit nicht');
+});
+
+test('Erneuern nach einer Absage verlangt nur, was gegeben wurde', async () => {
+  const storage = box();
+  old(storage, { until: 0, scope: 'mail.readwrite mail.send user.read' });
+  const sent = [];
+  const token = tokenSource(known, { storage, now: () => 1e9, fetch: async (u, o) => (sent.push(new URLSearchParams(o.body).get('scope')), answer(200, { access_token: 'neu', expires_in: 3600 })()) });
+  assert.equal(await token(), 'neu');
+  assert.deepEqual(sent, [MAIL]);
+  assert.equal(held(storage).refresh, 'R1');
+});
+
+test('Alte Anmeldung aus 0.1 ohne Liste der Rechte wird mit denen der Post erneuert', async () => {
+  const storage = box();
+  old(storage, { until: 0 });
+  assert.deepEqual(allowed(known, storage), []);
+  let scope;
+  const token = tokenSource(known, { storage, now: () => 1e9, fetch: async (u, o) => ((scope = new URLSearchParams(o.body).get('scope')), answer(200, { access_token: 'neu', refresh_token: 'R2', expires_in: 3600 })()) });
+  assert.equal(await token(), 'neu');
+  assert.equal(scope, MAIL);
+});
+
+test('Ein zurückgenommenes Recht meldet die Post nicht ab', async () => {
+  const storage = box();
+  old(storage, { until: 0, scope: 'mail.readwrite calendars.readwrite' });
+  const sent = [];
+  const token = tokenSource(known, {
+    storage,
+    now: () => 1e9,
+    fetch: async (u, o) => {
+      const scope = new URLSearchParams(o.body).get('scope');
+      sent.push(scope);
+      return /Calendars/.test(scope) ? answer(400, { error: 'invalid_grant', error_description: 'AADSTS65001: x' })() : answer(200, { access_token: 'neu', refresh_token: 'R2', expires_in: 3600, scope: 'Mail.ReadWrite Mail.Send' })();
+    },
+  });
+  assert.equal(await token(), 'neu');
+  assert.deepEqual(sent, [MAIL + ' Calendars.ReadWrite', MAIL]);
+  assert.deepEqual(allowed(known, storage), []);
+  assert.ok(connected(known, storage));
+});
+
+test('Zwei Postfächer mit verschiedenen Bereichen erneuern jedes für sich', async () => {
+  const storage = box();
+  old(storage, { until: 0, scope: 'mail.readwrite contacts.readwrite' }, 'a');
+  old(storage, { until: 0, refresh: 'R9', scope: 'mail.readwrite notes.read shortnotes.readwrite' }, 'b');
+  const sent = {};
+  const fetch = async (u, o) => {
+    const p = new URLSearchParams(o.body);
+    sent[p.get('refresh_token')] = p.get('scope');
+    return answer(200, { access_token: 'neu', expires_in: 3600 })();
+  };
+  for (const key of ['a', 'b']) await tokenSource({ ...account, key }, { storage, now: () => 1e9, fetch })();
+  assert.deepEqual(sent, { R1: MAIL + ' Contacts.ReadWrite', R9: MAIL + ' ShortNotes.ReadWrite Notes.Read' });
+  assert.deepEqual([allowed({ key: 'a' }, storage), allowed({ key: 'b' }, storage)], [['contacts'], ['notes', 'onenote']]);
+});
+
+test('Wartet die IT oder ist Microsoft gestört, steht das Richtige da', () => {
+  assert.match(explain('consent_required', 'AADSTS900981: x'), /IT/);
+  assert.match(explain('server_error', 'AADSTS90090: x'), /gestört/);
+  assert.match(explain('consent_required', 'AADSTS65004: x'), /warte auf ihre Antwort/);
 });

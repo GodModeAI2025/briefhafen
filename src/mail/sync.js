@@ -4,12 +4,41 @@ import { ROLES, keyOf, uid } from '../core/model.js';
 import { GraphError } from './graph.js';
 import { clean } from './check.js';
 import { words } from './outbox.js';
+import { addDays, dayStart, fromGraph as moment, repeatText, windowsZone } from '../core/times.js';
 
 export const FIELDS =
   'subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,isDraft,flag,importance,categories,hasAttachments,conversationId,internetMessageId,bodyPreview,parentFolderId';
 const FLAGS = { notFlagged: '', flagged: 'flagged', complete: 'complete' };
 const ALWAYS = ['inbox', 'drafts', 'sentitems'];
 const person = (r) => ({ name: clean(r?.emailAddress?.name), address: clean(r?.emailAddress?.address) });
+// An invitation, an answer to one, or a word about it such as that it was called off. Only this sign comes with every list.
+const MEETINGS = { eventMessageRequest: 'request', eventMessageResponse: 'response', eventMessage: 'notice' };
+const meetingOf = (m) => MEETINGS[/^#microsoft\.graph\.(\w+)$/.exec(m['@odata.type'] || '')?.[1]];
+// Microsoft spells one of them in two ways.
+const SAYS = { meetingRequest: 'request', meetingCancelled: 'cancelled', meetingAccepted: 'accepted', meetingTenativelyAccepted: 'tentative', meetingTentativelyAccepted: 'tentative', meetingDeclined: 'declined' };
+// What stands on the card above such a mail. Everything may be missing, empty times come as the year 1 or 4501.
+function inviteOf(m) {
+  const day = (x) => (/^(0001|4501)-/.test(x?.dateTime || '') ? '' : x?.dateTime?.slice(0, 10) || '');
+  const [first, end] = [day(m.startDateTime), day(m.endDateTime)];
+  // Whether this field comes along, the page about invitations leaves open. From midnight to midnight means the same.
+  const midnight = (x) => /T00:00:00/.test(x?.dateTime || '');
+  const allDay = !!(first && end) && (m.isAllDay ?? (first !== end && midnight(m.startDateTime) && midnight(m.endDateTime)));
+  const last = allDay ? [first, addDays(end, -1)].sort().at(-1) : '';
+  return {
+    says: SAYS[m.meetingMessageType] || '',
+    start: !first ? null : allDay ? dayStart(first) : moment(m.startDateTime),
+    end: !end ? null : allDay ? dayStart(addDays(last, 1)) : moment(m.endDateTime),
+    allDay,
+    first: allDay ? first : '',
+    last,
+    place: clean(m.location?.displayName),
+    repeat: repeatText(m.recurrence),
+    outdated: !!m.isOutOfDate,
+    delegated: !!m.isDelegated,
+    ask: m.responseRequested !== false,
+    organizer: person(m.from),
+  };
+}
 
 export function fromGraph(account, m, folder = m.parentFolderId) {
   return {
@@ -31,6 +60,7 @@ export function fromGraph(account, m, folder = m.parentFolderId) {
     categories: m.categories || [],
     files: !!m.hasAttachments,
     preview: clean(m.bodyPreview).replace(/\s+/g, ' '),
+    ...(meetingOf(m) && { meeting: meetingOf(m) }),
   };
 }
 
@@ -47,7 +77,8 @@ export function createSync({ model, account, client, now = () => Date.now(), not
     for (const o of ops()) map.set(o.message, { ...map.get(o.message), ...(o.kind === 'patch' ? o.local : { folder: true }) });
     return map;
   };
-  const refreshAccount = (data) => model.commit({ accounts: { put: [{ ...model.get('accounts', id), ...data }] } });
+  // The areas are switched in the same record, maybe in another tab at this moment.
+  const refreshAccount = (data) => model.change('accounts', id, (a) => a && { ...a, ...data });
 
   // ---- up ----
   const request = (o) => {
@@ -289,6 +320,8 @@ export function createSync({ model, account, client, now = () => Date.now(), not
         const full = await client.call('GET', path + '/attachments/' + encodeURIComponent(a.id));
         if (full.contentId) Object.assign(a, { cid: full.contentId.replace(/^<|>$/g, ''), data: full.contentBytes });
       }
+    // When and where only stands in an answer that was asked for everything.
+    const invite = meetingOf(m) && inviteOf(await client.call('GET', path, { prefer: ['outlook.timezone="' + windowsZone() + '"'] }));
     // Who goes on writing needs all of it from the same moment, the list may be older.
     const { subject, to, cc, importance } = fromGraph(id, m);
     const result = {
@@ -300,6 +333,7 @@ export function createSync({ model, account, client, now = () => Date.now(), not
       bcc: (m.bccRecipients || []).map(person),
       headers: (m.internetMessageHeaders || []).map((h) => [h.name.toLowerCase(), h.value]),
       files,
+      ...(invite && { invite }),
     };
     if (model.get('messages', message.key)) await model.commit({ bodies: { put: [result] } });
     return result;

@@ -1,8 +1,10 @@
 # Briefhafen
 
-Ein Mailprogramm in einer einzigen HTML-Datei, für Postfächer bei Microsoft 365 und Outlook.com und für Maildateien von der Platte. Nichts zu installieren, kein Server dazwischen. Der Browser spricht direkt mit Microsoft.
+Post, Kalender, Adressbuch, Aufgaben und Notizen in einer einzigen HTML-Datei. Der Browser spricht direkt mit Microsoft 365 oder Outlook.com. EML und mbox lassen sich auch ohne Konto öffnen.
 
-**Stand 0.1:** Lesen, Ordnen, Suchen, Schreiben und Senden sind gebaut und in Chromium, Firefox und WebKit geprüft, gegen ein nachgestelltes Postfach. Mit einem echten Microsoft-Konto ist Briefhafen noch nicht gelaufen. Bis dahin gehört dein wichtigstes Postfach hier nicht hinein.
+**Stand 0.2.0** · Die Tests arbeiten mit einem nachgestellten Microsoft-Postfach. Ein echter Mandant, die Zustimmungsrichtlinien der jeweiligen Organisation und der Versand an echte Empfänger sind noch nicht erprobt. Für den ersten Einsatz eignet sich ein Testpostfach.
+
+**Öffentliche Vorschau** · Nutze auf GitHub Pages das Probierpostfach. Für vertrauliche Daten brauchst du eine eigene, ausschließlich für Briefhafen genutzte Webadresse oder den lokalen Start. Andere Projekte unter derselben Domain können auf denselben Browserspeicher zugreifen.
 
 ## Ausprobieren
 
@@ -24,22 +26,37 @@ Ein Mailprogramm in einer einzigen HTML-Datei, für Postfächer bei Microsoft 36
 
 **Senden.** Nach „Senden“ hast du zehn Sekunden, um die Nachricht zurückzuholen, einstellbar von null bis dreißig. So lange muss ein Tab offen bleiben. Reißt beim Senden die Verbindung ab, fragt Briefhafen erst bei Microsoft nach, ob die Mail schon draußen ist. Das kann ein paar Minuten dauern. Bleibt es unklar, entscheidest du, ob sie noch einmal hinausgeht.
 
-**Mehrere Postfächer**, ab dem zweiten mit einem gemeinsamen Posteingang.
+**Mehrere Postfächer.** Ab dem zweiten gibt es einen gemeinsamen Posteingang. Unter Einstellungen kannst du Ordner und Unterordner anlegen, umbenennen, verschieben und leere eigene Ordner löschen. Das Menü einer Nachricht bietet Kategorien, auch für eine Mehrfachauswahl. Mit `kategorie:"Rote Liste"` findest du die passenden Mails im geladenen Bestand.
+
+**Versand planen.** Im Schreibfenster „Später senden“ wählen. Bis zum Versand kannst du die Mail über den Postausgang zurückholen. Die Uhr läuft im Browser. Ist der Tab zum Termin geschlossen, geht die Mail frühestens beim nächsten Start mit verbundenem Konto hinaus.
+
+## Weitere Bereiche
+
+Jeder Bereich wird in den Einstellungen pro Postfach einzeln aktiviert. Beim ersten Mal bittet Briefhafen um die [passende Berechtigung](docs/Anmeldung.md). Das Probierpostfach hat alle Bereiche schon eingeschaltet.
+
+- **Kalender** mit Tag, Woche, Monat, Liste und Suche. Klicke ins Zeitraster oder drücke `N` für einen Termin. Einzelne Vorkommen und Serien lassen sich bearbeiten. Vor einer Einladung, Änderung oder Absage zeigt Briefhafen, wer eine Nachricht erhalten kann. Auf eine Einladung kannst du auch aus der Mail heraus antworten.
+- **Kontakte** mit Suche, Adressen, Telefon, Firmendaten und Kategorien. Beim Verfassen erscheinen sie vor Vorschlägen aus dem bisherigen Schriftverkehr.
+- **Aufgaben** aus Microsoft To Do mit Liste, Fälligkeit, Priorität, Erinnerung und „Erledigt“. Fällige Termine und Aufgaben erscheinen im offenen Tab. Du kannst sie später erneut anzeigen lassen oder schließen. Systemmeldungen sind optional und brauchen eine Freigabe im Browser.
+- **Notizen** aus Outlook lassen sich lesen, schreiben, ändern und löschen. Eine Änderung am Text einer formatierten Notiz braucht eine Bestätigung, weil dabei Formatierung und Bilder verloren gehen können. OneNote öffnet Notizbücher, Abschnitte und Seiten zum Lesen.
+- **Aus einer Mail** kannst du über das Menü einen Termin, einen Kontakt, eine Aufgabe oder eine Notiz erstellen.
+- **Regeln und Abwesenheit** in den Kontoeinstellungen. Neue Regeln können nach Absender und Text im Betreff filtern, Nachrichten verschieben und als gelesen markieren. Komplexe Regeln bearbeitest du in Outlook. Automatische Antworten können befristet sein, mit eigener Nachricht für externe Empfänger. Diese Einstellungen liegen bei Microsoft und wirken auch nach dem Schließen des Tabs. Durch Ausschalten des Zugriffs werden aktive Regeln und Antworten dort nicht beendet.
+
+Schon geladene Inhalte bleiben ohne Netz lesbar. Änderungen an Terminen, Kontakten, Aufgaben und Notizen warten im Browser auf die nächste Verbindung. Postfachregeln, Ordnerverwaltung und automatische Antworten brauchen eine Verbindung.
 
 Die Tasten stehen unter `?`.
 
 ## Was nicht geht
 
 - **IMAP, POP3 und SMTP.** Eine Webseite darf solche Verbindungen nicht aufbauen. Andere Anbieter als Microsoft bleiben deshalb außen vor.
-- **Kalender, Kontakte und Aufgaben**, Regeln, Ordner anlegen oder umbenennen, Nachrichten auf Wiedervorlage legen.
+- **Weitere Outlook-Funktionen.** Delegierte und gemeinsam genutzte Postfächer, Raum- und Frei/Gebucht-Planung, Add-ins, Wiedervorlage einer Mail und das Bearbeiten von OneNote-Seiten sind nicht enthalten.
 - **S/MIME und PGP.** Verschlüsselte Mails kann Briefhafen nicht öffnen.
 - **Ein Kennwort für die örtliche Kopie.** Siehe unten.
-- **Post im Hintergrund.** Abgeglichen und gesendet wird nur, solange ein Tab offen ist. Benachrichtigungen des Systems gibt es nicht.
+- **Post im Hintergrund.** Lokaler Versand, Abgleich und Erinnerungen brauchen einen offenen Tab. Bei angehaltenen Hintergrundtabs können sie sich verspäten.
 - **Entwürfe auf anderen Geräten.** Was du hier schreibst, liegt bis zum Senden nur in diesem Browser. Setzt du einen Entwurf aus dem Postfach fort, bleibt er dort in der alten Fassung stehen, bis du sendest.
 
 ## Wo deine Post liegt
 
-Geladen werden Absender, Betreff und die ersten Worte der letzten 90 Tage, wahlweise 30 oder 365, erst Posteingang, Entwürfe und Gesendet, danach die anderen Ordner. Der ganze Text einer Nachricht kommt, sobald du sie öffnest. Beides liegt in der Datenbank dieses Browsers, **unverschlüsselt**. Wer an dein Benutzerkonto auf dem Rechner kommt, kann es lesen, ebenso jede Erweiterung, der du Zugriff auf alle Seiten gibst.
+Geladen werden Absender, Betreff und die ersten Worte der letzten 90 Tage, wahlweise 30 oder 365, erst Posteingang, Entwürfe und Gesendet, danach die anderen Ordner. Der ganze Text einer Nachricht kommt, sobald du sie öffnest. Die geladene Post, Entwürfe und die Daten der aktivierten Bereiche liegen **unverschlüsselt** in der Datenbank dieses Browsers. Wer an dein Benutzerkonto auf dem Rechner kommt, kann es lesen, ebenso jede Erweiterung, der du Zugriff auf alle Seiten gibst.
 
 - Verbindungen gibt es nur zu Microsoft: `graph.microsoft.com`, `login.microsoftonline.com` und für große Anhänge `outlook.office.com` und `outlook.office365.com`. Eine Regel in der Seite (Content Security Policy) sperrt alle anderen. Bilder aus dem Netz sind die Ausnahme, und die lädst du selbst. Der Absender kann daran sehen, dass du die Mail geöffnet hast.
 - Es gibt keine Statistik und keine Fehlerberichte.

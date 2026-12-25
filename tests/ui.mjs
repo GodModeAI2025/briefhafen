@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import * as playwright from 'playwright';
 import { picture, paper } from '../scripts/demo-files.mjs';
 import { createGraph, recipient } from '../src/mail/probe.js';
+import { RIGHTS } from '../src/mail/login.js';
+import { fillAreas } from '../src/demo-areas.js';
+import { TABLES, OWNED } from '../src/core/store.js';
 
 const root = new URL('..', import.meta.url);
 const axe = readFileSync(new URL('node_modules/axe-core/axe.min.js', root), 'utf8');
@@ -15,7 +18,8 @@ execFileSync(process.execPath, ['scripts/build.mjs', '--test'], { cwd: root });
 const TESTED = 'file:///tmp/briefhafen/index.html';
 const SHIPPED = new URL('index.html', root).href;
 // Signing in needs an address of its own, a file has none.
-const server = createServer((q, a) => a.setHeader('Content-Type', 'text/html; charset=utf-8').end(readFileSync('/tmp/briefhafen/index.html'))).listen(0, '127.0.0.1');
+let served = '/tmp/briefhafen/index.html';
+const server = createServer((q, a) => a.setHeader('Content-Type', 'text/html; charset=utf-8').end(readFileSync(served))).listen(0, '127.0.0.1');
 await new Promise((ok) => server.once('listening', ok));
 const HOME = `http://localhost:${server.address().port}/`;
 const CLIENT = '11111111-2222-3333-4444-555555555555';
@@ -88,7 +92,7 @@ async function check(name) {
   // The real way through the program: its own address, its own database, the real sign-in and the real fetch.
   // Only the answers of Microsoft are made here. All tabs of one context share the same two mailboxes.
   const office = async ({ keep = false, width = 1440, height = 900, before, ...more } = {}) => {
-    const o = { at: NOW.getTime(), who: 'mira', refuse: '', dead: false, hold: null, live: new Map(), codes: new Map(), sent: () => o.mail.mira.outbound };
+    const o = { asked: [], at: NOW.getTime(), who: 'mira', refuse: '', dead: false, hold: null, live: new Map(), codes: new Map(), sent: () => o.mail.mira.outbound };
     const now = () => o.at;
     const text = (s) => ({ contentType: 'html', content: '<p>' + s + '</p>' });
     const hours = (n) => new Date(o.at - n * 36e5).toISOString();
@@ -127,9 +131,10 @@ async function check(name) {
       }
       const access = 'zugang-' + who + '-' + o.live.size;
       o.live.set(access, who);
-      const { user } = o.mail[who];
+      const { user, rights } = o.mail[who];
+      for (const x of Object.values(RIGHTS)) if (p.scope.split(' ').includes(x)) rights.add(x);
       const part = (x) => Buffer.from(JSON.stringify(x)).toString('base64url');
-      return reply(r, 200, { access_token: access, refresh_token: 'folge/' + who, expires_in: 3600, id_token: grant && ['', part({ aud: CLIENT, nonce: grant.nonce, tid: 'firma', oid: user.id, name: user.displayName, preferred_username: user.mail }), ''].join('.') });
+      return reply(r, 200, { access_token: access, refresh_token: 'folge/' + who, expires_in: 3600, scope: p.scope, id_token: grant && ['', part({ aud: CLIENT, nonce: grant.nonce, tid: 'firma', oid: user.id, name: user.displayName, preferred_username: user.mail }), ''].join('.') });
     }
     await context.route(MICROSOFT, async (r) => {
       const q = r.request();
@@ -140,6 +145,7 @@ async function check(name) {
       const graph = o.mail[o.live.get(headers.authorization?.slice(7))] || a;
       const body = q.postDataBuffer();
       try {
+        o.asked.push(q.method() + ' ' + q.url());
         await o.hold?.(q.method() + ' ' + q.url());
         const x = await graph.handle({ method: q.method(), url: q.url(), headers, body: body && (q.method() === 'PUT' ? new Uint8Array(body) : body.toString()) });
         await reply(r, x.status, x.body, x.headers);
@@ -186,11 +192,14 @@ async function check(name) {
       const seen = [...document.querySelectorAll('button,input,select,textarea,summary,a,[role=option]')].filter((e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest('[hidden],.editor,.steps') && (!document.querySelector('dialog') || e.closest('dialog')));
       const area = (e) => (/checkbox|radio/.test(e.type) ? e.closest('label') : e).getBoundingClientRect();
       const small = seen.filter((e) => area(e).width < 44 || area(e).height < 43.5).map((e) => (e.getAttribute('aria-label') || e.textContent || e.id) + ' ' + [area(e).width, area(e).height]);
-      const out = seen.filter((e) => area(e).right > innerWidth + 1 || area(e).left < -1).map((e) => (e.getAttribute('aria-label') || e.textContent || e.id) + ' ragt hinaus');
+      // A week on the phone rolls sideways in itself.
+      const out = seen.filter((e) => !e.closest('.is-week .hours')).filter((e) => area(e).right > innerWidth + 1 || area(e).left < -1).map((e) => (e.getAttribute('aria-label') || e.textContent || e.id) + ' ragt hinaus');
       return [...small, ...out, ...(document.documentElement.scrollWidth > innerWidth ? ['Seite rollt quer'] : [])];
     });
     assert.deepEqual(bad, [], what);
   };
+  // An event wherever it stands in the calendar
+  const entry = (page, text) => page.locator('#calendar [data-key]', { hasText: text }).first();
   const drafts = (page, state = 'draft') => model(page, (app, s) => app.model.all('drafts').filter((d) => d.state === s).map(({ key, subject, html, to, rev, files, error }) => ({ key, subject, html, to, rev, error, files: files.map((f) => f.name) })), state);
   const editor = (page) => page.locator('#compose .editor');
   const stored = (page) => page.waitForFunction(() => document.querySelector('.saved')?.dataset.saved === 'true');
@@ -214,7 +223,7 @@ async function check(name) {
   const step = async (title, run) => {
     if (!new RegExp(process.env.STEPS || '').test(title)) return;
     try {
-      await run();
+      if ((await run()) === false) return;
     } catch (e) {
       e.message = `${name}, ${title}: ${e.message}`;
       throw e;
@@ -795,10 +804,10 @@ async function check(name) {
     await page.locator('dialog input').first().fill(CLIENT);
     await page.keyboard.press('Enter');
     await page.waitForSelector('[data-notice=login]');
-    assert.match(await page.locator('[data-notice=login]').textContent(), /Die Anmeldung wurde abgebrochen\. \(AADSTS65004\)/);
+    assert.match(await page.locator('[data-notice=login]').textContent(), /Die Anmeldung wurde abgebrochen oder nicht freigegeben\. Hast du die IT darum gebeten, warte auf ihre Antwort.*\(AADSTS65004\)/);
     assert.equal(new URL(page.url()).hash, '', 'die Antwort bleibt nicht in der Adresse');
     o.refuse = '';
-    await page.click('[data-notice=login] >> text=Noch einmal');
+    await page.click('[data-notice=login] button >> text=Noch einmal');
     assert.equal(await page.locator('dialog input').first().inputValue(), CLIENT);
     await page.click('dialog >> text=Bei Microsoft anmelden');
     await o.synced(page);
@@ -812,7 +821,7 @@ async function check(name) {
     await page.evaluate(() => window.briefhafen.app.sync());
     await page.waitForSelector('.apart');
     assert.equal(await page.locator('.side-foot .state').textContent(), 'Nicht verbunden');
-    assert.equal(await page.locator('#notices .notice').count(), 0, 'ein ruhiger Hinweis, keine Fehlermeldung');
+    assert.deepEqual(await page.locator('#notices .notice:visible').allTextContents(), [], 'ein ruhiger Hinweis, keine Fehlermeldung');
     await editor(page).click();
     await page.keyboard.press('End');
     await page.keyboard.type(' Letztes Wort.');
@@ -1357,7 +1366,7 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await row(page, 'Angebot 118').click();
     await gone(page, 'Dein Paket');
     await page.click('.tabs >> text=Alle');
-    await page.locator('.scroller').evaluate((e) => (e.scrollTop = 1e6));
+    await page.locator('#list .scroller').evaluate((e) => (e.scrollTop = 1e6));
     await page.click('text=Ältere Nachrichten laden');
     await page.waitForFunction(() => window.briefhafen.app.model.all('messages').some((m) => m.subject === 'Kleine Reparatur am Mast'));
     await page.waitForFunction(() => !document.querySelector('.list-end button'));
@@ -2546,6 +2555,906 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await o.close();
   });
 
+  await step('Umstieg von 0.1', async () => {
+    // The page as it was delivered, out of the history of this project.
+    const OLD = '/tmp/briefhafen/alt.html';
+    try {
+      writeFileSync(OLD, execFileSync('git', ['show', '0161379:index.html'], { cwd: root, maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] }));
+    } catch {
+      console.log(`${name}: Umstieg von 0.1 übersprungen, die alte Fassung liegt nur im Git-Verlauf.`);
+      return false;
+    }
+    const raw = (page) => page.evaluate(async () => {
+      const wait = (r) => new Promise((ok, no) => ((r.onsuccess = () => ok(r.result)), (r.onerror = () => no(r.error))));
+      const db = await wait(indexedDB.open('briefhafen'));
+      const all = {};
+      for (const t of ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'ops', 'settings']) all[t] = JSON.stringify(await wait(db.transaction(t).objectStore(t).getAll()));
+      const at = [db.version, [...db.objectStoreNames].sort()];
+      db.close();
+      return { all, at };
+    });
+    const o = await office({ keep: name === 'webkit' });
+    served = OLD;
+    try {
+      const old = await o.page();
+      await o.connect(old);
+      assert.equal(await old.evaluate(() => typeof window.briefhafen), 'undefined', 'das ist wirklich die ausgelieferte alte Fassung');
+      await read(old, 'Planken für den Steg');
+      await old.click('[aria-label=Einstellungen]');
+      await old.locator('dialog textarea').first().fill('Gruß aus 0.1');
+      await old.click('dialog >> text=Fertig');
+      await letter(old, { to: 'ole@werft.example', subject: 'Aus der alten Fassung', text: 'Noch nicht fertig.' });
+      await old.locator('#compose input[type=file]').first().setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('Zwölf Planken') });
+      await old.locator('#compose', { hasText: 'plan.txt' }).waitFor();
+      await stored(old);
+      // Without net the change stays here and has to come along.
+      o.hold = () => Promise.reject(Error('ohne Netz'));
+      await old.click('#compose .shut');
+      await row(old, 'Schlüssel gefunden').click({ position: { x: 200, y: 30 } });
+      await old.keyboard.press('e');
+      await gone(old, 'Schlüssel gefunden');
+      await old.waitForTimeout(600);
+      const before = await raw(old);
+      assert.equal(before.at[0], 1);
+      for (const t of ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'ops']) assert.ok(JSON.parse(before.all[t]).length, t + ' ist gefüllt');
+
+      // The old tab is in the middle of writing. The new page waits for that and then goes on by itself.
+      await old.evaluate(async () => {
+        const db = await new Promise((ok) => (indexedDB.open('briefhafen', 1).onsuccess = (e) => ok(e.target.result)));
+        db.onversionchange = () => db.close();
+        const s = db.transaction('settings', 'readwrite').objectStore('settings');
+        const end = performance.now() + 1500;
+        const more = () => (s.get('x').onsuccess = () => performance.now() < end && more());
+        more();
+      });
+      served = '/tmp/briefhafen/index.html';
+      const page = await o.page();
+      await row(page, 'Planken für den Steg').waitFor();
+      assert.equal(await page.locator('[data-notice=storage]').count(), 0);
+      const after = await raw(page);
+      assert.deepEqual(after.at, [2, [...TABLES].sort()]);
+      assert.deepEqual(after.all, before.all, 'kein Zeichen ist anders als vorher');
+      assert.deepEqual(await model(page, (app) => [app.accounts().map((a) => a.areas || null), app.model.all('drafts').map((d) => [d.subject, d.files.map((f) => f.name + ' ' + f.blob.size)])]), [[null], [['Aus der alten Fassung', ['plan.txt 14']]]]);
+      // The old tab has lost its database, but it goes on as the new page and with its old keys. What waited goes out.
+      o.hold = null;
+      await old.reload();
+      await o.synced(old);
+      await old.waitForFunction(() => !window.briefhafen.app.model.all('ops').length && !window.briefhafen.app.engine(window.briefhafen.app.online()[0].key).running);
+      const mira = o.mail.mira;
+      assert.equal(mira.all().find((m) => m.subject === 'Schlüssel gefunden').parentFolderId, mira.folder('archive').id);
+      assert.deepEqual(await model(old, (app) => Object.values(app.AREAS).length && app.accounts().map((a) => app.isOn(a, 'calendar'))), [false]);
+      assert.equal(o.asked.filter((x) => /calendar|contacts|todo|notes/i.test(x)).length, 0, 'ungefragt kommt kein Bereich dazu');
+
+      // One that never lets go: the page says so and shows everything again as soon as it can.
+      const p = await office({ keep: name === 'webkit' });
+      served = OLD;
+      const stuck = await p.page();
+      await p.connect(stuck);
+      await stuck.evaluate(async () => (window.held = await new Promise((ok) => (indexedDB.open('briefhafen', 1).onsuccess = (e) => ok(e.target.result)))));
+      served = '/tmp/briefhafen/index.html';
+      const late = await p.page();
+      await late.waitForSelector('[data-notice=storage]');
+      assert.match(await late.locator('[data-notice=storage]').textContent(), /Ein anderer Tab hält den Speicher noch in einer alten Fassung offen\. Schließe ihn und lade diese Seite neu\./);
+      await stuck.close();
+      await late.click('[data-notice=storage] >> text=Neu laden');
+      await row(late, 'Planken für den Steg').waitFor();
+      await p.close();
+    } finally {
+      served = '/tmp/briefhafen/index.html';
+    }
+    await o.close();
+  });
+
+  await step('Bereiche neben der Post', async () => {
+    const shown = (page) => model(page, (app) => Object.fromEntries(['calendar', 'contacts', 'tasks', 'notes'].map((a) => [a, app.shown(a).length > 0])));
+    const NONE = { calendar: false, contacts: false, tasks: false, notes: false };
+    const ALL = { calendar: true, contacts: true, tasks: true, notes: true };
+    const run = (page) => page.waitForFunction(() => !window.briefhafen.app.engine(window.briefhafen.app.accounts()[0].key).running);
+    const t = await trial();
+    await run(t);
+    assert.deepEqual(await shown(t), ALL, 'das Probierpostfach zeigt alle vier');
+    assert.deepEqual(await model(t, (app) => [...app.engine(app.accounts()[0].key).areas.errors]), []);
+    await model(t, (app) => app.areaOff(app.accounts()[0].key, 'contacts'));
+    assert.deepEqual(await shown(t), { ...ALL, contacts: false });
+    await model(t, (app) => app.areaOn(app.accounts()[0].key, 'contacts'));
+    assert.deepEqual(await shown(t), ALL);
+    await t.context().close();
+
+    const o = await office({ keep: name === 'webkit' });
+    fillAreas(o.mail.mira, { now: o.at });
+    const page = await o.page();
+    await o.connect(page);
+    await run(page);
+    assert.deepEqual(await shown(page), NONE);
+    const on = async (area) => {
+      const back = page.waitForResponse(/\/token$/);
+      await model(page, (app, a) => void app.areaOn(app.online()[0].key, a), area);
+      await back;
+      await o.synced(page);
+      await page.waitForFunction((a) => window.briefhafen.app.shown(a).length, area);
+    };
+    await on('calendar');
+    await on('tasks');
+    assert.deepEqual(await shown(page), { ...NONE, calendar: true, tasks: true });
+    // The IT says no to one of them. The others and the mail go on.
+    o.refuse = 'AADSTS65001: The user or administrator has not consented to use the application.';
+    await model(page, (app) => void app.areaOn(app.online()[0].key, 'contacts'));
+    await page.waitForSelector('[data-notice=login]');
+    assert.match(await page.locator('[data-notice=login]').textContent(), /Kontakte bleibt ausgeschaltet, die Post läuft weiter\. Deine Firma verlangt die Zustimmung der IT für dieses Programm\. \(AADSTS65001\)/);
+    o.refuse = '';
+    assert.equal(await page.locator('.apart').count(), 0);
+    assert.match(await model(page, (app) => app.online()[0].areas.contacts.why), /Zustimmung der IT/);
+    o.mail.mira.deliver({ subject: 'Kommt trotzdem an', from: recipient('ole@werft.example', 'Ole Brandt'), body: { contentType: 'html', content: '<p>Ja.</p>' }, receivedDateTime: new Date(o.at).toISOString() });
+    await page.evaluate(() => window.briefhafen.app.sync());
+    await row(page, 'Kommt trotzdem an').waitFor();
+    // A second tab sees the same without asking anybody, and what one of them switches off is gone in both.
+    const two = await o.page();
+    await two.waitForFunction(() => window.briefhafen.app.shown('calendar').length && window.briefhafen.app.shown('tasks').length);
+    await model(page, (app) => app.areaOff(app.online()[0].key, 'tasks'));
+    await two.waitForFunction(() => !window.briefhafen.app.shown('tasks').length && !window.briefhafen.app.model.all('lists').length);
+    // Later the IT takes the right back. The mail can always be had alone, and the way back is open.
+    o.refuse = 'AADSTS900971: The administrator has blocked this.';
+    await model(page, (app) => void app.reconnect(app.online()[0]));
+    // The word about the contacts is still there from before, so this waits for the button.
+    await page.waitForSelector('[data-notice=login] >> text=Nur die Post verbinden');
+    o.refuse = '';
+    const back = page.waitForResponse(/\/token$/);
+    await page.click('[data-notice=login] >> text=Nur die Post verbinden');
+    await back;
+    await o.synced(page);
+    await page.waitForFunction(() => !window.briefhafen.app.isOn(window.briefhafen.app.online()[0], 'calendar'));
+    assert.match(await model(page, (app) => app.online()[0].areas.calendar.why), /AADSTS900971/);
+    await on('calendar');
+    assert.equal(await model(page, (app) => app.isOn(app.online()[0], 'calendar')), true);
+    // Nothing stays behind of a mailbox that is taken out.
+    const left = () => page.evaluate(async (tables) => (await Promise.all(tables.map((t) => window.briefhafen.app.model.store.all(t)))).flat().length, OWNED);
+    assert.ok((await left()) > 20);
+    await model(page, (app) => app.changes.create('calendar', app.online()[0].key, { calendar: app.model.all('calendars').find((c) => c.main).id, title: 'Wartet noch', start: Date.now() + 36e5, end: Date.now() + 72e5 }));
+    await page.click('[aria-label=Einstellungen]');
+    await page.click('dialog >> text=Entfernen');
+    await page.locator('dialog >> text=Entfernen').last().click();
+    await page.waitForFunction(() => !window.briefhafen.app.online().length);
+    assert.equal(await left(), 0);
+    await o.close();
+  });
+
+  await step('Im Kalender bleibt die Post, wie sie ist', async () => {
+    const page = await trial();
+    await read(page, 'Der Kran dreht sich');
+    await page.keyboard.press('e');
+    await says(page, 'Archiviert');
+    await read(page, 'Angebot 118');
+    await page.waitForFunction(() => !window.briefhafen.app.model.all('ops').length && !window.briefhafen.app.engine(window.briefhafen.app.online()[0].key).running);
+    const state = () => model(page, (app) => JSON.stringify([app.model.all('messages').map((m) => [m.key, m.folder, m.read, m.flag]).sort(), app.model.all('ops'), app.model.all('drafts'), app.model.all('jobs'), app.graph.outbound.length, app.graph.mailed.length]));
+    const before = await state();
+    await page.keyboard.press('2');
+    await entry(page, 'Knotenabend').waitFor();
+    assert.equal(await page.locator('#reader').isVisible(), false);
+    // Every key that does something to a mail, from every place the focus can be in.
+    const own = await model(page, (app) => Object.values(app.commands).filter((c) => c.key && (c.area || 'mail') === 'mail' && c.key !== '/').map((c) => c.key));
+    assert.ok(own.length > 6);
+    for (const mode of ['day', 'week', 'month', 'list'])
+      for (const at of ['.cal-body [tabindex="0"]', '.sheet', '.area', '.cal-choice input', '']) {
+        await page.click(`[data-mode=${mode}]`);
+        if (at === '.sheet') await entry(page, 'Schlüsselübergabe').click();
+        await page.evaluate((at) => (at ? document.querySelector('#calendar:not([hidden]) ' + at + ',#areas ' + at + ',#folders ' + at).focus() : document.activeElement.blur()), at);
+        for (const key of [...own, 'Backspace', 'Shift+E', mod + '+z', mod + '+a']) {
+          await page.keyboard.press(key);
+          if (await page.locator('dialog[open]').count()) {
+            assert.ok(['n', 'Delete', 'r', 'Backspace'].includes(key), key);
+            assert.match(await page.locator('dialog[open] h2').textContent(), /Termin|Einladung/);
+            await page.keyboard.press('Escape');
+            await page.locator('dialog').waitFor({ state: 'detached' });
+          }
+        }
+        assert.equal(await page.locator('#calendar').isVisible() && !(await page.locator('dialog,.menu').count()), true, mode + at);
+        await page.keyboard.press('Escape');
+      }
+    assert.equal(await state(), before);
+    // Taking back stays with the area something was done in.
+    await page.keyboard.press('1');
+    await heading(page, 'Posteingang');
+    await page.keyboard.press(mod + '+z');
+    await says(page, 'Zurückgenommen: Archiviert');
+    await page.context().close();
+  });
+
+  await step('Zwischen den Bereichen', async () => {
+    const page = await trial({ height: 700 });
+    assert.deepEqual((await page.locator('.area span').allTextContents()).slice(0, 2), ['Post', 'Kalender']);
+    assert.equal(await page.locator('.area[aria-current=page] span').textContent(), 'Post');
+    // A letter half written, a folder, a scrolled list
+    await page.locator('#list .scroller').evaluate((e) => (e.scrollTop = 200));
+    await letter(page, { to: 'ole@werft.example', subject: 'Halb', text: 'Noch nicht ferti' });
+    await page.locator('.area', { hasText: 'Kalender' }).click();
+    await entry(page, 'Knotenabend').waitFor();
+    assert.deepEqual((await drafts(page)).filter((d) => d.subject === 'Halb').map((d) => /Noch nicht ferti/.test(d.html)), [true], 'gesichert, bevor er aus dem Blick ist');
+    assert.equal(await page.title(), 'Kalender, Briefhafen'.replace(/^/, await page.title().then((t) => t.match(/^\(\d+\) /)?.[0] || '')));
+    // The calendar as it was left: view, month, a hidden calendar, search, event
+    await page.click('[data-mode=month]');
+    await page.click('#calendar [aria-label=Vor]');
+    await page.waitForFunction(() => document.querySelector('.cal-title h2').textContent === 'Januar 2027');
+    await page.locator('.cal-choice', { hasText: 'Segelverein' }).click();
+    await entry(page, 'Chorprobe').click();
+    await page.waitForSelector('#calendar .card >> text=Alte Netzhalle');
+    const left = await page.evaluate(() => (document.querySelector('.cal-body').scrollTop = 40, document.querySelector('.cal-body').scrollTop));
+    await page.goBack();
+    await editor(page).waitFor();
+    assert.match(await editor(page).innerText(), /Noch nicht ferti/);
+    assert.ok((await page.locator('#list .scroller').evaluate((e) => e.scrollTop)) > 150);
+    await editor(page).click();
+    await page.keyboard.press(mod + '+ArrowDown');
+    await page.keyboard.type('g, 2 Zeilen.');
+    assert.match(await editor(page).innerText(), /fertig, 2 Zeilen\./, 'die Ziffer schaltet beim Schreiben nicht um');
+    await page.goForward();
+    await page.waitForSelector('#calendar .card >> text=Alte Netzhalle');
+    assert.equal(await page.locator('.cal-title h2').textContent(), 'Januar 2027');
+    assert.equal(await page.locator('.cal-choice', { hasText: 'Segelverein' }).locator('input').isChecked(), false);
+    assert.equal(await page.locator('.cal-body').evaluate((e) => e.scrollTop), left);
+    await page.fill('#calendar input[type=search]', 'chor');
+    await page.locator('.event-row').first().waitFor();
+    await page.locator('.area', { hasText: 'Post' }).click();
+    await editor(page).waitFor();
+    await page.locator('.area', { hasText: 'Kalender' }).click();
+    assert.equal(await page.inputValue('#calendar input[type=search]'), 'chor');
+    assert.ok((await page.locator('.event-row').count()) > 1);
+    await page.click('#calendar [data-mode=week]');
+    assert.equal(await page.inputValue('#calendar input[type=search]'), '');
+    // Another mailbox starts from the beginning.
+    await page.click('text=Verlassen');
+    await page.locator('#start').waitFor();
+    assert.equal(await page.locator('#areas').isVisible(), false);
+    await page.click('text=Probierpostfach öffnen');
+    await page.locator('.row').first().waitFor();
+    assert.equal(await page.locator('.area[aria-current=page] span').textContent(), 'Post');
+    await page.keyboard.press('2');
+    await page.waitForFunction(() => /Dezember 2026/.test(document.querySelector('.cal-title h2').textContent) && document.querySelector('[data-mode=week]').ariaPressed === 'true');
+    assert.equal(await page.locator('#calendar .card').isVisible(), false);
+    await page.context().close();
+  });
+
+  await step('Kalender einschalten', async () => {
+    const o = await office({ keep: name === 'webkit' });
+    fillAreas(o.mail.mira, { now: o.at });
+    const page = await o.page();
+    await o.connect(page);
+    const calm = () => page.waitForFunction(() => !window.briefhafen.app.engine(window.briefhafen.app.online()[0].key).running);
+    await calm();
+    assert.equal(await page.locator('#areas').isVisible(), false, 'ohne weiteren Bereich sieht es aus wie in 0.1');
+    // A quiet word, once
+    assert.match(await page.locator('.offer').textContent(), /Neu neben der Post: Kalender/);
+    await accessible(page, 'Hinweis auf die Bereiche');
+    await shot(page, 'hinweis');
+    await page.click('.offer >> text=Ausblenden');
+    await page.locator('.offer').waitFor({ state: 'hidden' });
+    await page.reload();
+    await o.synced(page);
+    assert.equal(await page.locator('.offer').isVisible(), false);
+    const flip = () => page.locator('.switch', { hasText: 'Kalender' }).locator('label').click();
+    const on = () => page.locator('.switch', { hasText: 'Kalender' }).locator('input').isChecked();
+    const signs = () => o.codes.size;
+    await page.click('[aria-label=Einstellungen]');
+    await flip();
+    const ask = page.locator('dialog', { hasText: 'Kalender einschalten' }).last();
+    assert.match(await ask.textContent(), /Kalender lesen und ändern darf \(Calendars\.ReadWrite\).*mira@hafen\.example.*läuft weiter/s);
+    await accessible(page, 'Frage vor Microsoft');
+    await shot(page, 'einschalten');
+    const n = signs();
+    await ask.locator('text=Abbrechen').click();
+    await page.waitForTimeout(100);
+    assert.equal(await on(), false);
+    assert.equal(signs(), n, 'ohne Ja geht niemand zu Microsoft');
+    // Refused, with the reason in both places
+    o.refuse = 'AADSTS65001: The user or administrator has not consented to use the application.';
+    await flip();
+    await ask.locator('text=Weiter zu Microsoft').click();
+    await page.waitForSelector('[data-notice=login]');
+    await o.synced(page);
+    await page.click('[aria-label=Einstellungen]');
+    assert.equal(await on(), false);
+    assert.match(await page.locator('.switch', { hasText: 'Kalender' }).textContent(), /Zustimmung der IT.*Noch einmal/);
+    await accessible(page, 'Schalter mit Absage');
+    await shot(page, 'absage');
+    o.refuse = '';
+    await page.locator('.switch', { hasText: 'Kalender' }).locator('text=Noch einmal').click();
+    await ask.locator('text=Weiter zu Microsoft').click();
+    await page.waitForFunction(() => /Kalender ist eingeschaltet\./.test(document.querySelector('#toast')?.textContent));
+    await page.click('#toast >> text=Öffnen');
+    await entry(page, 'Knotenabend').waitFor();
+    assert.equal(await page.locator('.area').count() >= 2, true);
+    // The IT takes the right back. The view says so and offers the way back, the mail goes on.
+    o.mail.mira.rights.delete('Calendars.ReadWrite');
+    await page.evaluate(() => window.briefhafen.app.sync());
+    await page.waitForSelector('#calendar >> text=Der Kalender ist ausgeschaltet');
+    await calm();
+    const why = await model(page, (app) => app.online()[0].areas.calendar.why);
+    assert.ok(why.length > 20 && (await page.locator('.cal-body').textContent()).includes(why));
+    await accessible(page, 'Kalender ausgeschaltet');
+    await shot(page, 'ausgeschaltet');
+    assert.equal(await model(page, (app) => app.engine(app.online()[0].key).error), null);
+    o.mail.mira.rights.add('Calendars.ReadWrite');
+    await page.click('.cal-body >> text=Noch einmal');
+    if (await ask.count()) await ask.locator('text=Weiter zu Microsoft').click();
+    await page.waitForFunction(() => window.briefhafen?.app.model?.all('events').length && window.briefhafen.app.isOn(window.briefhafen.app.online()[0], 'calendar'));
+    await o.synced(page);
+    // Something that waits is not thrown away without a word.
+    await calm();
+    o.hold = (what) => (/^POST .*events/.test(what) ? Promise.reject(Error('ohne Netz')) : null);
+    await model(page, (app) => app.changes.create('calendar', app.online()[0].key, { calendar: app.model.all('calendars').find((c) => c.main).id, title: 'Wartet noch', start: Date.now() + 36e5, end: Date.now() + 72e5 }));
+    await page.waitForFunction(() => window.briefhafen.app.model.all('jobs')[0]?.tried && !window.briefhafen.app.engine(window.briefhafen.app.online()[0].key).running);
+    await page.click('[aria-label=Einstellungen]');
+    await flip();
+    await page.waitForSelector('dialog >> text=Eine Änderung wartet noch und geht dabei verloren');
+    await page.locator('dialog >> text=Abbrechen').last().click();
+    await page.waitForTimeout(100);
+    assert.equal(await on(), true);
+    assert.equal(await model(page, (app) => app.model.all('jobs').length), 1);
+    await flip();
+    await page.locator('dialog >> text=Ausschalten').last().click();
+    await page.waitForFunction(() => !window.briefhafen.app.model.all('events').length && !window.briefhafen.app.model.all('jobs').length);
+    assert.equal(await on(), false);
+    assert.deepEqual([o.mail.mira.mailed.length, [...o.mail.mira.events.values()].some((e) => e.subject === 'Wartet noch')], [0, false]);
+    o.hold = null;
+    await o.close();
+  });
+
+  // Switches the calendar on the short way, the long one has a step of its own.
+  const calendarOn = async (o, page, address = 'mira@hafen.example') => {
+    const back = page.waitForResponse(/\/token$/);
+    await model(page, (app, a) => void app.areaOn(app.online().find((x) => x.address === a).key, 'calendar'), address);
+    await back;
+    await o.synced(page);
+    await page.waitForFunction(() => window.briefhafen.app.shown('calendar').length && !window.briefhafen.app.online().some((a) => window.briefhafen.app.engine(a.key).running));
+  };
+  const cursor = (page) => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.id || document.activeElement.tagName);
+  const drawn = (page) => page.evaluate(() => [...document.querySelectorAll('.icon')].filter((i) => !i.firstElementChild).map((i) => i.parentElement.outerHTML.slice(0, 90)));
+
+  await step('Kalender ansehen', async () => {
+    const page = await trial();
+    await page.keyboard.press('2');
+    await entry(page, 'Knotenabend').waitFor();
+    // Week: Monday first, the week number, today and now, all day above, three at once beside each other
+    assert.equal(await page.locator('.cal-title').textContent(), '21. bis 27. Dezember 2026Kalenderwoche 52');
+    assert.deepEqual(await page.locator('.day-name button').allTextContents(), ['Mo21', 'Di22', 'Mi23', 'Do24', 'Fr25', 'Sa26', 'So27']);
+    assert.equal(await page.locator('.day.today .day-hours > .now').count(), 1);
+    assert.match(await page.locator('.day.today .day-name').getAttribute('aria-label'), /^Dienstag, 22\. Dezember 2026, heute$/);
+    const box = (text) => entry(page, text).boundingBox();
+    const [one, two, three] = await Promise.all(['Anstrich der', 'Rückruf der', 'Schlüsselüber'].map(box));
+    assert.ok(one.x + one.width <= two.x + 1 && two.x + two.width <= three.x + 1 && two.y > one.y, 'nebeneinander');
+    const line = await page.locator('.day-hours > .now').boundingBox();
+    assert.ok(line.y < one.y);
+    const party = await box('Geburtstag Ole');
+    assert.ok(party.y < line.y && party.height < 30, 'ganztägig steht oben');
+    // Told in words, never by colour alone
+    assert.equal(await entry(page, 'Abnahme Steg 4').getAttribute('aria-label'), 'Donnerstag, 24. Dezember, Abnahme Steg 4, 10:00 bis 11:00, Steg 4, noch nicht beantwortet, Kalender Kalender');
+    assert.match(await entry(page, 'Planungsrunde').getAttribute('aria-label'), /abgesagt/);
+    assert.equal(await entry(page, 'Planungsrunde').locator('b').evaluate((e) => getComputedStyle(e).textDecorationLine), 'line-through');
+    assert.match(await entry(page, 'Zahnarzt').getAttribute('aria-label'), /privat/);
+    assert.deepEqual(await drawn(page), []);
+    // Going about with the arrows: free half hours and events, days, first and last day of the week
+    assert.equal(await cursor(page), 'Dienstag, 22. Dezember, 10:30 Uhr, frei');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await cursor(page), 'Dienstag, 22. Dezember, 11:00 Uhr, frei');
+    await page.keyboard.press('ArrowRight');
+    assert.match(await cursor(page), /^Mittwoch, 23\. Dezember, Buchungsformular: Stand, 11:00 bis 11:30/);
+    await page.keyboard.press('Home');
+    assert.match(await cursor(page), /^Montag, 21\. Dezember, 11:00 Uhr, frei/);
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    assert.match(await cursor(page), /^Montag, 21\. Dezember, Wochenrunde Hafenbüro, 09:30 bis 10:15/);
+    await page.keyboard.press('ArrowLeft');
+    assert.match(await cursor(page), /^Sonntag, 20\. Dezember, 09:30 Uhr, frei/, 'über den Rand der Woche hinaus');
+    await page.waitForFunction(() => /Kalenderwoche 51/.test(document.querySelector('.cal-title').textContent));
+    assert.equal(await page.evaluate(() => document.querySelectorAll('.cal-body [tabindex="0"]').length), 1, 'mit der Tabulatortaste genau eine Stelle');
+    await page.keyboard.press('h');
+    assert.match(await cursor(page), /^Dienstag, 22\. Dezember/);
+    await page.keyboard.press('PageDown');
+    await page.waitForFunction(() => /Kalenderwoche 53/.test(document.querySelector('.cal-title').textContent));
+    assert.equal(await page.locator('.day-hours > .now').count(), 0);
+    await page.keyboard.press('PageUp');
+    // Enter opens, Escape leads back to the same place
+    await page.keyboard.press('h');
+    for (let i = 0; i < 12 && !/Anstrich/.test(await cursor(page)); i++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#calendar .card >> text=Anstrich der Seeschwalbe');
+    assert.equal(await cursor(page), 'Termin');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#calendar .card').isVisible(), false);
+    assert.match(await cursor(page), /Anstrich der Seeschwalbe/);
+    // Eine freie Stelle öffnet genau diese halbe Stunde. Schließen führt zurück.
+    const free = await page.locator('.day[data-day="2026-12-23"] .day-hours').boundingBox();
+    const hour = free.height / 24;
+    await page.mouse.click(free.x + 20, free.y + hour * 14.6);
+    await page.waitForSelector('dialog >> text=Neuer Termin');
+    assert.equal(await page.getByLabel('Beginn', { exact: true }).inputValue(), '2026-12-23T14:30');
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    assert.equal(await cursor(page), 'Mittwoch, 23. Dezember, 14:30 Uhr, frei');
+    assert.deepEqual(await model(page, (app) => { const { slot } = app.target(); return [slot.day, slot.allDay, new Date(slot.start).toISOString(), slot.end - slot.start, !!slot.calendar]; }), ['2026-12-23', false, '2026-12-23T13:30:00.000Z', 18e5, true]);
+
+    // Day
+    await page.keyboard.press('t');
+    await page.waitForFunction(() => document.querySelector('.cal-title h2').textContent === 'Mittwoch, 23. Dezember 2026');
+    assert.equal(await page.locator('.day').count(), 1);
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForFunction(() => document.querySelector('.cal-title h2').textContent === 'Dienstag, 22. Dezember 2026');
+
+    // Month: bands over several days and weeks, more than fits, the way into the day
+    await page.evaluate(async () => {
+      const { app } = window.briefhafen;
+      for (let i = 0; i < 6; i++) app.graph.addEvent({ subject: 'Fähre ' + i, start: { dateTime: `2026-12-22T${16 + i}:00:00`, timeZone: 'Europe/Berlin' }, end: { dateTime: `2026-12-22T${16 + i}:30:00`, timeZone: 'Europe/Berlin' } });
+      await app.sync();
+    });
+    await page.keyboard.press('m');
+    await page.waitForFunction(() => document.querySelector('.cal-title h2').textContent === 'Dezember 2026');
+    assert.deepEqual(await page.locator('.week-number').allTextContents(), ['49', '50', '51', '52', '53', '1']);
+    assert.equal(await page.locator('.month-day').count(), 42);
+    assert.match(await cursor(page), /^Dienstag, 22\. Dezember 2026, heute, 9 Termine: 14:00 Anstrich/);
+    const wide = await page.locator('.month-day .event', { hasText: 'Ida im Urlaub' }).last().boundingBox();
+    const cell = await page.locator('.month-day').first().boundingBox();
+    assert.ok(wide.width > cell.width * 3.8 && wide.width < cell.width * 4.1, 'ein Band über vier Tage');
+    await page.keyboard.press('Enter');
+    assert.match(await cursor(page), /Anstrich der Seeschwalbe/);
+    await page.keyboard.press('ArrowDown');
+    assert.match(await cursor(page), /Rückruf der Hausverwaltung/);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowDown');
+    assert.match(await cursor(page), /^Dienstag, 29\. Dezember 2026/);
+    await page.locator('.month-day[data-day="2026-12-22"] .more-events').click();
+    await page.waitForFunction(() => document.querySelector('.cal-title h2').textContent === 'Dienstag, 22. Dezember 2026');
+    assert.equal(await page.locator('.event', { hasText: 'Fähre' }).count(), 6);
+
+    // List: today first, what is over and what is to come, days that go on
+    await page.keyboard.press('l');
+    await page.locator('.event-row').first().waitFor();
+    await page.keyboard.press('h');
+    assert.match(await page.locator('.day-rows h3').first().textContent(), /^Heute/);
+    assert.match(await page.locator('.day-rows', { hasText: 'Montag, 28. Dezember' }).textContent(), /Ida im Urlaub Tag 2 von 5/);
+    for (const [day, when] of [['Freitag, 1. Januar', 'ab 14:00'], ['Samstag, 2. Januar', 'Ganztägig'], ['Sonntag, 3. Januar', 'bis 12:00']]) assert.equal(await page.locator('.day-rows', { hasText: day }).locator('.event-row', { hasText: 'Werfttage' }).locator('.row-when').textContent().then((t) => t.trim()), when);
+    assert.equal(await page.locator('.event-row', { hasText: 'Wochenrunde' }).count(), 3, 'am 28., 11. und 18., am 4. Januar fällt sie aus');
+    await page.keyboard.press('ArrowDown');
+    assert.match(await cursor(page), /Rückruf/);
+    const before = await page.locator('.day-rows').count();
+    await page.click('text=Weitere vier Wochen zeigen');
+    await page.waitForFunction((n) => document.querySelectorAll('.day-rows').length > n, before);
+    assert.match(await page.locator('.cal-title h2').textContent(), /bis 15\. Februar 2027/);
+
+    // Calendars in and out
+    await page.keyboard.press('w');
+    await page.locator('.cal-choice', { hasText: 'Segelverein' }).click();
+    await page.waitForFunction(() => !document.querySelector('#calendar .cal-body').textContent.includes('Knotenabend'));
+    assert.ok(await entry(page, 'Chorprobe').count());
+    await page.locator('.cal-choice', { hasText: 'Kalender' }).first().click();
+    await page.waitForSelector('.cal-lacking >> text=Alle Kalender sind ausgeblendet.');
+    assert.equal(await page.locator('.event').count(), 0);
+    for (const c of await page.locator('.cal-choice').all()) await c.click();
+    await entry(page, 'Knotenabend').waitFor();
+    // Straight to a day
+    await page.fill('.jump input', '2027-03-28');
+    await page.locator('.jump input').dispatchEvent('change');
+    await page.waitForFunction(() => /22\. bis 28\. März 2027/.test(document.querySelector('.cal-title').textContent));
+    await page.waitForSelector('.gap >> text=Uhr springt vor');
+    await page.context().close();
+  });
+
+  await step('Ein Termin im Einzelnen', async () => {
+    const o = await office();
+    fillAreas(o.mail.mira, { now: o.at });
+    const at = (when, zone) => ({ dateTime: when, timeZone: zone });
+    o.mail.mira.addEvent({ subject: 'Werft in Übersee', start: at('2026-12-23T09:00:00', 'Eastern Standard Time'), end: at('2026-12-23T10:00:00', 'Eastern Standard Time') });
+    o.mail.mira.addEvent({ subject: 'Bunte Einladung', start: at('2026-12-23T16:30:00', 'Europe/Berlin'), end: at('2026-12-23T17:15:00', 'Europe/Berlin'), body: { contentType: 'html', content: '<html><body><script>parent.gehackt = 1</script><h2 style="color:#a00">Programm</h2><p>Erst <b>Kaffee</b>.</p><img src="https://bilder.fremd.example/zaehler.gif" onerror="parent.gehackt = 1"><p><a href="https://programm.fremd.example/heute">Alles dazu</a></p></body></html>' }, isOnlineMeeting: true, onlineMeetingProvider: 'teamsForBusiness', onlineMeeting: { joinUrl: 'javascript:parent.gehackt=1' } });
+    const page = await o.page();
+    await o.connect(page);
+    await calendarOn(o, page);
+    await page.keyboard.press('2');
+    const card = page.locator('#calendar .card');
+    const show = async (text) => {
+      await entry(page, text).click();
+      await card.locator('h2', { hasText: text }).waitFor();
+    };
+    await show('Werft in Übersee');
+    assert.match(await card.textContent(), /Mittwoch, 23\. Dezember 2026, 15:00 bis 16:00 Uhr/);
+    assert.match(await card.textContent(), /In der Zeitzone des Termins Mittwoch, 23\. Dezember, 09:00 bis 10:00 Uhr \(.+\)/);
+    await show('Wochenrunde');
+    await card.locator('text=Jede Woche am Montag').waitFor();
+    assert.doesNotMatch(await card.textContent(), /In der Zeitzone/);
+    assert.match(await card.locator('.guests').textContent(), /Mira Falklädt einIda Lorenzkommt.*Jonte Petersenkommt vielleicht/);
+    assert.match(await card.textContent(), /Erinnerung 10 Minuten vorher/);
+    await show('Abnahme Steg 4');
+    await card.locator('text=Du hast noch nicht geantwortet.').waitFor();
+    await card.locator('text=Bitte feste Schuhe.').waitFor();
+    await show('Buchungsformular');
+    assert.equal(await card.locator('.join').getAttribute('href'), 'https://besprechung.hafen.example/formular');
+    assert.match(await card.locator('.join').getAttribute('rel'), /noopener/);
+    // What others write is shown in the frame of the mail, with the same locks
+    await show('Bunte Einladung');
+    const inside = page.frameLocator('#calendar .mail-frame');
+    await inside.locator('h2', { hasText: 'Programm' }).waitFor();
+    assert.equal(await card.locator('.join').count(), 0, 'ein Verweis mit Programm darin ist keiner');
+    assert.equal(await page.evaluate(() => [window.gehackt, document.querySelector('#calendar .mail-frame').sandbox.contains('allow-scripts')].join()), ',false');
+    assert.deepEqual(page.outside, [], 'das Bild kommt erst auf Knopfdruck');
+    await card.locator('text=Bilder laden').click();
+    await page.waitForFunction(() => !document.querySelector('#calendar .pictures'));
+    for (let i = 0; i < 40 && !page.outside.length; i++) await page.waitForTimeout(50);
+    assert.deepEqual(page.outside, ['https://bilder.fremd.example/zaehler.gif']);
+    page.outside.length = 0;
+    assert.deepEqual(await drawn(page), []);
+    // Changed at Microsoft while it stands open
+    const e = [...o.mail.mira.events.values()].find((x) => x.subject === 'Werft in Übersee');
+    await show('Werft in Übersee');
+    o.mail.mira.patchEvent(e, { location: { displayName: 'Dock 9', locationType: 'default', uniqueIdType: 'unknown' } });
+    await page.evaluate(() => window.briefhafen.app.sync());
+    await card.locator('text=Dock 9').waitFor();
+    // Gone at Microsoft: the card closes, and the cursor stands where it was
+    o.mail.mira.drop(e);
+    await page.evaluate(() => window.briefhafen.app.sync());
+    await card.waitFor({ state: 'hidden' });
+    // Without net the text says that it is missing and can be asked for again.
+    o.hold = () => Promise.reject(Error('ohne Netz'));
+    await show('Chorprobe');
+    o.hold = null;
+    await o.close();
+  });
+
+  await step('Wartendes im Kalender', async () => {
+    const o = await office();
+    fillAreas(o.mail.mira, { now: o.at });
+    const page = await o.page();
+    await o.connect(page);
+    await calendarOn(o, page);
+    await page.keyboard.press('2');
+    const { mailed, events } = o.mail.mira;
+    const card = page.locator('#calendar .card');
+    const calm = () => page.waitForFunction(() => !window.briefhafen.app.engine(window.briefhafen.app.online()[0].key).running);
+    const find = (title) => [...events.values()].filter((e) => e.subject === title);
+    const make = (title) => model(page, (app, title) => app.changes.create('calendar', app.online()[0].key, { calendar: app.model.all('calendars').find((c) => c.main).id, title, start: new Date('2026-12-23T13:00').getTime(), end: new Date('2026-12-23T14:00').getTime(), people: [{ name: 'Ole Brandt', address: 'ole@werft.example', kind: 'required' }, { name: '', address: 'selma@hafen.example', kind: 'optional' }] }), title);
+    const show = async (text) => {
+      await entry(page, text).click();
+      await card.locator('h2', { hasText: text }).waitFor();
+    };
+    const down = () => (o.hold = () => Promise.reject(Error('ohne Netz')));
+
+    // Something new without net: it says that it waits, who will get mail, and can be thrown away after a question.
+    await calm();
+    down();
+    await make('Ohne Netz');
+    await page.waitForFunction(() => window.briefhafen.app.engine(window.briefhafen.app.online()[0].key).error);
+    await calm();
+    assert.match(await entry(page, 'Ohne Netz').getAttribute('aria-label'), /wartet noch/);
+    await show('Ohne Netz');
+    assert.match(await card.locator('.pending').textContent(), /Das ist neu und wartet noch\..*Microsoft schreibt dann an Ole Brandt \(ole@werft\.example\) und selma@hafen\.example\./s);
+    await accessible(page, 'Wartender Termin');
+    await shot(page, 'wartet');
+    await card.locator('text=Verwerfen').click();
+    await page.locator('dialog >> text=Abbrechen').click();
+    await page.waitForTimeout(100);
+    assert.equal(await model(page, (app) => app.model.all('jobs').length), 1);
+    // With net it goes out once, and the open card stays with it.
+    o.hold = null;
+    await page.evaluate(() => window.briefhafen.app.sync(true));
+    await card.locator('.pending').waitFor({ state: 'detached' });
+    assert.match(await card.textContent(), /Ohne Netz/);
+    assert.deepEqual(mailed, [{ kind: 'invite', subject: 'Ohne Netz', to: ['ole@werft.example', 'selma@hafen.example'] }]);
+
+    // Refused: it stays here with the reason. Pressed twice, it still goes out once.
+    await calm();
+    o.mail.mira.fail({ match: /^POST .*\/events$/, status: 400, code: 'ErrorInvalidRequest' });
+    await make('Abgelehntes');
+    await page.waitForFunction(() => window.briefhafen.app.model.all('jobs')[0]?.state === 'stopped');
+    await show('Abgelehntes');
+    assert.match(await card.locator('.pending').textContent(), /liegt nur hier.*Noch einmal versuchen.*Verwerfen/s);
+    assert.equal(mailed.length, 1);
+    await accessible(page, 'Abgelehnter Termin');
+    await shot(page, 'abgelehnt');
+    await card.locator('text=Noch einmal versuchen').dblclick();
+    await card.locator('.pending').waitFor({ state: 'detached' });
+    await calm();
+    assert.deepEqual([find('Abgelehntes').length, mailed.length], [1, 2]);
+
+    // Changed here and elsewhere: both versions beside each other, field by field. Nothing goes out before the decision.
+    const patch = (title, data) => model(page, (app, [title, data]) => app.changes.patch('calendar', app.shown('calendar').find((e) => e.title === title), data), [title, data]);
+    const elsewhere = async (title, mine, theirs) => {
+      await calm();
+      down();
+      await patch(title, mine);
+      await calm();
+      o.mail.mira.patchEvent(find(title)[0], theirs);
+      mailed.length = 0;
+      o.hold = null;
+      await page.evaluate(() => window.briefhafen.app.sync(true));
+      await page.waitForFunction(() => window.briefhafen.app.model.all('jobs')[0]?.state === 'ask');
+    };
+    const place = (displayName) => ({ location: { displayName, locationType: 'default', uniqueIdType: 'unknown' } });
+    await elsewhere('Ohne Netz', { place: 'Steg 1' }, place('Steg 7'));
+    await show('Ohne Netz');
+    assert.deepEqual(await card.locator('.versions tr').allTextContents(), ['Deine FassungDie andere Fassung', 'OrtSteg 1Steg 7']);
+    assert.match(await card.locator('.pending').textContent(), /Nimmst du deine Fassung, schreibt Microsoft an Ole Brandt/);
+    await accessible(page, 'Zwei Fassungen');
+    await shot(page, 'entscheiden');
+    await card.locator('text=Andere Fassung behalten').click();
+    await card.locator('.pending').waitFor({ state: 'detached' });
+    await calm();
+    assert.match(await card.textContent(), /Steg 7/);
+    assert.deepEqual([mailed.length, find('Ohne Netz')[0].location.displayName], [0, 'Steg 7']);
+    await elsewhere('Ohne Netz', { place: 'Steg 2' }, place('Steg 8'));
+    await card.locator('text=Meine Fassung nehmen').dblclick();
+    await card.locator('.pending').waitFor({ state: 'detached' });
+    await calm();
+    assert.deepEqual([mailed.length, find('Ohne Netz')[0].location.displayName], [1, 'Steg 2']);
+
+    // Taken back in time, nobody hears of it.
+    mailed.length = 0;
+    await calm();
+    down();
+    await model(page, (app) => app.changes.remove('calendar', app.shown('calendar').find((e) => e.title === 'Abgelehntes')));
+    await entry(page, 'Abgelehntes').waitFor({ state: 'detached' });
+    await patch('Ohne Netz', { title: 'Anders' });
+    await show('Anders');
+    await card.locator('text=Zurücknehmen').click();
+    await card.locator('h2', { hasText: 'Ohne Netz' }).waitFor();
+    assert.equal(await card.locator('.pending').count(), 0);
+    await model(page, async (app) => { for (const j of app.model.all('jobs')) await app.changes.back(j.key); });
+    await entry(page, 'Abgelehntes').waitFor();
+    o.hold = null;
+    await page.evaluate(() => window.briefhafen.app.sync());
+    await calm();
+    assert.deepEqual([mailed.length, find('Ohne Netz').length, find('Abgelehntes').length], [0, 1, 1]);
+    await o.close();
+  });
+
+  await step('Suchen im Kalender, ohne Netz und zwei Postfächer', async () => {
+    const o = await office();
+    fillAreas(o.mail.mira, { now: o.at });
+    const day = (when) => ({ dateTime: when, timeZone: 'Europe/Berlin' });
+    o.mail.bo.addEvent({ subject: 'Vorstand trifft sich', start: day('2026-12-23T19:00:00'), end: day('2026-12-23T20:00:00') });
+    const page = await o.page();
+    await o.connect(page);
+    await calendarOn(o, page);
+    await page.keyboard.press('2');
+    // Everything that is loaded, over titles, places and people. Said that it is not more.
+    await page.keyboard.press('/');
+    await page.keyboard.type('aydin steg');
+    await page.waitForFunction(() => document.querySelectorAll('.event-row').length === 2);
+    assert.match(await page.locator('#calendar .list-end').textContent(), /Gesucht wird nur in dem, was geladen ist: .* 2026 bis .* 2027\./);
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#calendar .card h2 >> text=Schlüsselübergabe');
+    await page.keyboard.press('Escape');
+    assert.match(await cursor(page), /Schlüsselübergabe/);
+    await page.fill('#calendar input[type=search]', 'gibt es nicht');
+    await page.waitForSelector('text=Kein Termin passt dazu.');
+    await accessible(page, 'Leere Suche');
+    await page.locator('#calendar input[type=search]').press('Escape');
+    await entry(page, 'Knotenabend').waitFor();
+    assert.equal(await page.locator('.cal-title h2').textContent(), '21. bis 27. Dezember 2026');
+
+    // Far away and without net: that is not an empty week.
+    o.hold = () => Promise.reject(Error('ohne Netz'));
+    await page.fill('.jump input', '2028-06-15');
+    await page.locator('.jump input').dispatchEvent('change');
+    await page.waitForSelector('.cal-lacking >> text=Ohne Netz nicht geladen.');
+    assert.equal(await page.locator('.day.unknown').count(), 7);
+    assert.match(await page.locator('.day-name').first().getAttribute('aria-label'), /nicht geladen/);
+    await accessible(page, 'Nicht geladen');
+    await shot(page, 'ohne-netz');
+    await page.click('[data-mode=month]');
+    assert.match(await page.locator('.month-day .date').first().getAttribute('aria-label'), /nicht geladen/);
+    await page.click('[data-mode=list]');
+    assert.match(await page.locator('.cal-body').textContent(), /noch nicht geladen/);
+    assert.doesNotMatch(await page.locator('.cal-body').textContent(), /Nichts eingetragen|ist nichts eingetragen/);
+    o.hold = null;
+    await page.evaluate(() => window.briefhafen.app.sync(true));
+    await page.waitForFunction(() => !document.querySelector('.cal-lacking p'));
+    assert.equal(await page.locator('.unknown').count(), 0);
+    await page.keyboard.press('h');
+
+    // A second mailbox beside the first, each with its own calendars
+    await o.connect(page, 'bo');
+    await page.keyboard.press('2');
+    await page.click('[data-mode=week]');
+    await page.waitForSelector('.calendars >> text=Kalender ist aus');
+    assert.equal(await entry(page, 'Vorstand trifft sich').count(), 0);
+    await calendarOn(o, page, 'bo@verein.example');
+    await page.keyboard.press('2');
+    await entry(page, 'Vorstand trifft sich').waitFor();
+    assert.ok(await entry(page, 'Knotenabend').count());
+    assert.deepEqual(await page.locator('.calendars h2 span').allTextContents(), ['Bo Lind', 'Mira Falk']);
+    assert.equal(await page.evaluate(() => new Set([...document.querySelectorAll('.cal-choice')].map((e) => e.style.getPropertyValue('--tint'))).size), 3, 'jeder Kalender hat seine Farbe');
+    await entry(page, 'Vorstand trifft sich').click();
+    assert.match(await page.locator('#calendar .card .about').textContent(), /Kalender, Bo Lind/);
+    await accessible(page, 'Zwei Postfächer');
+    await shot(page, 'zwei-postfaecher');
+    // One of them loses its keys. What was loaded stays, and the way back stands beside it.
+    await model(page, (app) => app.areaOff(app.online().find((a) => a.address === 'bo@verein.example').key, 'calendar'));
+    await entry(page, 'Vorstand trifft sich').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#calendar .card').isVisible(), false);
+    assert.ok(await entry(page, 'Knotenabend').count());
+    await o.close();
+  });
+
+  await step('Kalender am Telefon', async () => {
+    const page = await trial({ width: 390, height: 844, hasTouch: true });
+    const pane = () => page.evaluate(() => document.body.dataset.pane);
+    const rail = await page.locator('#areas').boundingBox();
+    assert.ok(rail.y + rail.height > 843 && rail.width === 390, 'die Leiste liegt unten');
+    assert.ok((await page.locator('#list').boundingBox()).height > 600);
+    await fits(page, 'Post mit Leiste');
+    await page.locator('.area', { hasText: 'Kalender' }).click();
+    // It begins with the list.
+    await page.locator('.event-row').first().waitFor();
+    assert.equal(await page.locator('[data-mode=list]').getAttribute('aria-pressed'), 'true');
+    await fits(page, 'Liste');
+    await accessible(page, 'Liste schmal');
+    // An event fills the screen, and the way back is the button of the browser as well.
+    await page.locator('.event-row', { hasText: 'Buchungsformular' }).click();
+    await page.waitForSelector('#calendar .card >> text=An der Besprechung teilnehmen');
+    assert.equal(await page.locator('.cal-main').isVisible(), false);
+    await page.waitForSelector('#calendar .card-text >> text=Umlaute');
+    await fits(page, 'Termin');
+    await accessible(page, 'Termin schmal');
+    await shot(page, 'schmal-termin');
+    await page.goBack();
+    await page.locator('.event-row').first().waitFor();
+    assert.equal(await pane(), 'list');
+    assert.match(await cursor(page), /Buchungsformular/);
+    // The month shows dots and below them the chosen day.
+    await page.click('[data-mode=month]');
+    await page.locator('.month-day[data-day="2026-12-24"]').click();
+    assert.match(await page.locator('.month-below').textContent(), /Donnerstag, 24\. Dezember 2026.*Abnahme Steg 4.*Chorprobe/);
+    assert.ok((await page.locator('.month-day[data-day="2026-12-23"] .dots i').count()) === 2);
+    await fits(page, 'Monat');
+    await accessible(page, 'Monat schmal');
+    await shot(page, 'schmal-monat');
+    await page.locator('.month-below .event-row', { hasText: 'Abnahme' }).click();
+    await page.waitForSelector('#calendar .card h2 >> text=Abnahme Steg 4');
+    await page.click('[aria-label="Zurück zum Kalender"]');
+    for (const [mode, name] of [['week', 'Woche'], ['day', 'Tag']]) {
+      await page.click(`[data-mode=${mode}]`);
+      await page.locator('.hours').waitFor();
+      await fits(page, name);
+      await accessible(page, name + ' schmal');
+      await shot(page, 'schmal-' + name);
+    }
+    // The calendars come in from the side, choosing a day closes it.
+    await page.click('#calendar .open-side');
+    await fits(page, 'Seite mit den Kalendern');
+    // Nothing of the grid behind it may lie on top, whatever its own layers are. What is inert is not found by its place, so it is set free to measure.
+    assert.deepEqual(await page.evaluate(() => {
+      const side = document.querySelector('#folders'), box = side.getBoundingClientRect(), hidden = [];
+      const still = [...document.querySelectorAll('[inert]')];
+      for (const e of still) e.inert = false;
+      for (let x = box.left + 4; x < box.right; x += 24) for (let y = box.top + 4; y < box.bottom; y += 24) {
+        const top = document.elementFromPoint(x, y);
+        if (!side.contains(top)) hidden.push(`${x},${y}: ${top?.className || top?.id}`);
+      }
+      for (const e of still) e.inert = true;
+      return hidden;
+    }), [], 'Das Raster liegt über der Seite mit den Kalendern');
+    await accessible(page, 'Seite mit den Kalendern');
+    await shot(page, 'schmal-seite');
+    await page.fill('.jump input', '2027-01-02');
+    await page.locator('.jump input').dispatchEvent('change');
+    await page.waitForFunction(() => document.body.dataset.pane === 'list' && /2\. Januar 2027/.test(document.querySelector('.cal-title').textContent));
+    // Back to the mail, a mail opens, and back again
+    await page.locator('.area', { hasText: 'Post' }).click();
+    await row(page, 'Angebot 118').click({ position: { x: 200, y: 30 } });
+    await page.waitForFunction(() => document.body.dataset.pane === 'reader');
+    await page.locator('.area', { hasText: 'Kalender' }).click();
+    assert.match(await page.locator('.cal-title').textContent(), /2\. Januar 2027/);
+    await page.goBack();
+    await page.waitForFunction(() => document.body.dataset.pane === 'reader' && document.body.dataset.area === 'mail');
+    assert.match(await page.locator('.subject-line h2').textContent(), /Angebot 118/);
+    await page.context().close();
+  });
+
+  await step('Kalender hell und dunkel, groß und voll', async () => {
+    for (const colorScheme of ['light', 'dark']) {
+      const page = await trial({ colorScheme });
+      await page.keyboard.press('2');
+      for (const [mode, title] of [['day', 'tag'], ['week', 'woche'], ['month', 'monat'], ['list', 'liste']]) {
+        await page.click(`[data-mode=${mode}]`);
+        await entry(page, 'Anstrich').waitFor();
+        await accessible(page, title + ' ' + colorScheme);
+        await shot(page, `${title}-${colorScheme}`);
+        await entry(page, 'Anstrich').click();
+        await page.waitForSelector('#calendar .card-text >> text=Farbe steht im Bootshaus');
+        await accessible(page, title + ' mit Termin ' + colorScheme);
+        await page.keyboard.press('Escape');
+      }
+      await page.keyboard.press('?');
+      assert.match(await page.locator('dialog').textContent(), /Tasten im Bereich Kalender.*HHeute.*Bereich Post.*Bereich Kalender/s);
+      await accessible(page, 'Tasten im Kalender ' + colorScheme);
+      await page.keyboard.press('Escape');
+      // Everything out of sight
+      for (const c of await page.locator('.cal-choice').all()) await c.click();
+      await page.click('[data-mode=list]');
+      await page.waitForSelector('text=Alle Kalender sind ausgeblendet.');
+      await accessible(page, 'leer ' + colorScheme);
+      await page.context().close();
+    }
+    // Letters twice as large: nothing lies over something else, nothing sticks out.
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      const page = await trial({ width, height });
+      await page.addStyleTag({ content: ':root { font-size: 200% !important }' }).catch(() => {});
+      await page.evaluate(() => document.documentElement.style.setProperty('font-size', '200%', 'important'));
+      await page.locator('.area', { hasText: 'Kalender' }).click();
+      for (const mode of ['day', 'week', 'month', 'list']) {
+        await page.click(`[data-mode=${mode}]`);
+        await page.waitForTimeout(80);
+        const bad = await page.evaluate(() => {
+          const boxes = [...document.querySelectorAll('.cal-head > :not(.open-side), .cal-turn > *, .modes > *')].filter((e) => e.checkVisibility()).map((e) => [e, e.getBoundingClientRect()]);
+          const over = boxes.flatMap(([a, x], i) => boxes.slice(i + 1).filter(([b, y]) => !a.contains(b) && x.left < y.right - 1 && y.left < x.right - 1 && x.top < y.bottom - 1 && y.top < x.bottom - 1).map(([b]) => a.className + a.textContent + ' liegt auf ' + b.className + b.textContent));
+          // The days of the week roll sideways on purpose.
+          const wide = [...document.querySelectorAll('#calendar button')].filter((e) => e.checkVisibility() && !e.closest('.is-week .hours')).map((e) => [e, e.getBoundingClientRect()]);
+          return [...over, ...[...boxes, ...wide].filter(([, r]) => r.right > innerWidth + 1 || r.left < -1).map(([e]) => e.className + e.textContent + ' ragt hinaus'), ...(document.documentElement.scrollWidth > innerWidth ? ['Seite rollt quer'] : [])];
+        });
+        assert.deepEqual(bad, [], mode + ' mit großer Schrift bei ' + width);
+        await shot(page, `gross-${mode}-${width}`);
+      }
+      await page.locator('.event-row', { hasText: 'Abnahme' }).first().click();
+      await page.waitForSelector('#calendar .card h2 >> text=Abnahme');
+      assert.ok(await page.locator('#calendar .card').evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+      await page.context().close();
+    }
+  });
+
+  await step('Tausend Termine im Monat', async () => {
+    const page = await trial();
+    await page.evaluate(async () => {
+      const { app } = window.briefhafen;
+      const two = (n) => String(n).padStart(2, '0');
+      for (const [month, days] of [['2026-11', 30], ['2026-12', 31], ['2027-01', 31]])
+        for (let i = 0; i < 1000; i++) {
+          const day = `${month}-${two((i % days) + 1)}`;
+          const hour = 6 + (i % 15);
+          app.graph.addEvent({ subject: 'Vorgang ' + i, isReminderOn: false, start: { dateTime: `${day}T${two(hour)}:${i % 2 ? '30' : '00'}:00`, timeZone: 'Europe/Berlin' }, end: { dateTime: `${day}T${two(hour + 1)}:${i % 2 ? '45' : '00'}:00`, timeZone: 'Europe/Berlin' } });
+        }
+      // Otherwise only the near weeks are read again.
+      for (const c of app.model.all('calendars')) await app.model.change('calendars', c.key, (x) => ({ ...x, dirty: true }));
+      await app.sync();
+    });
+    await page.keyboard.press('2');
+    await page.click('[data-mode=month]');
+    await page.waitForFunction(() => window.briefhafen.app.shown('calendar').length > 3000 && !document.querySelector('.cal-lacking p'));
+    // From pressing until everything is laid out. The best of three rounds, other work on the machine slows down some.
+    const times = await page.evaluate(async () => {
+      const out = {};
+      for (const mode of ['month', 'week', 'day', 'list']) {
+        document.querySelector(`[data-mode=${mode}]`).click();
+        const rounds = [];
+        for (let round = 0; round < 3; round++) {
+          const pieces = [];
+          for (const label of ['Zurück', 'Vor', 'Vor', 'Zurück']) {
+            await new Promise((ok) => setTimeout(ok, 30));
+            // Something changed since, so nothing is remembered from before.
+            const { app } = window.briefhafen;
+            const e = app.model.all('events')[round];
+            await app.model.commit({ events: { put: [{ ...e, title: e.title + '.' }] } });
+            const t = performance.now();
+            document.querySelector(`#calendar [aria-label=${label}]`).click();
+            void document.querySelector('.cal-body').scrollHeight;
+            pieces.push(performance.now() - t);
+          }
+          rounds.push(Math.max(...pieces));
+        }
+        out[mode] = Math.round(Math.min(...rounds));
+      }
+      return out;
+    });
+    console.log(`${name}: Blättern mit 1.000 Terminen im Monat, längster Schritt der besten Runde: ${Object.entries(times).map(([k, v]) => k + ' ' + v + ' ms').join(', ')}`);
+    // The list puts all of them into the page at once, four weeks of them.
+    assert.ok(times.month < 150 && times.week < 150 && times.day < 150 && times.list < 400, JSON.stringify(times));
+    await page.click('[data-mode=month]');
+    await shot(page, 'tausend');
+    await page.click('[data-mode=week]');
+    await shot(page, 'tausend-woche');
+    // Nobody gets lost: what does not fit is counted.
+    const n = await page.evaluate(() => [...document.querySelectorAll('.day[data-day="2026-12-22"] .day-hours > :is(.event, .more-events)')].reduce((n, e) => n + (e.className === 'more-events' ? Number(e.textContent.slice(1)) : 1), 0));
+    const all = await model(page, (app) => app.shown('calendar').filter((e) => !e.allDay && e.start >= new Date('2026-12-22T00:00').getTime() && e.start < new Date('2026-12-23T00:00').getTime() && e.type !== 'master').length);
+    assert.equal(n, all);
+    await page.context().close();
+  });
+
   await step('20.000 Nachrichten', async () => {
     const page = await trial();
     const built = await page.evaluate(async () => {
@@ -2602,6 +3511,290 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await page.locator('.rows').focus();
     await page.keyboard.press('End');
     await page.waitForFunction(() => /Betreff 199\d\d/.test(document.querySelector('.row.on')?.textContent));
+    await page.context().close();
+  });
+
+  const quietSync = (page) => page.waitForFunction(() => {
+    const { app } = window.briefhafen;
+    return !document.querySelector('dialog') && !app.model.all('jobs').length && !app.engine(app.online()[0].key).running;
+  });
+  const clickText = (page, name) => page.getByRole('button', { name, exact: true }).last().click();
+  const openNew = async (page, area) => {
+    await page.click('#areas [data-area=' + area + ']');
+    await page.locator('#folders .side-top button:visible,#' + area + ' .write-here:visible').first().click();
+    await page.locator('dialog[open]').waitFor();
+  };
+  const lastDialog = (page) => page.locator('dialog[open]').last();
+  const doneForm = async (page) => {
+    await clickText(page, 'Speichern');
+    await page.locator('dialog[open]').waitFor({ state: 'detached', timeout: 3000 });
+    await quietSync(page);
+  };
+  await step('Ordner und Regeln', async () => {
+    const page = await trial();
+    const d = lastDialog(page);
+    await page.click('[aria-label=Einstellungen]');
+    await clickText(page, 'Ordner verwalten');
+    await d.getByLabel('Ordnername').fill('Rechnungen 2027');
+    await accessible(page, 'Ordner');
+    await clickText(page, 'Speichern');
+    const find = (name) => model(page, (a, n) => a.model.folders('probe').find((f) => f.name === n), name);
+    await page.waitForFunction(() => window.briefhafen.app.model.folders('probe').some((f) => f.name === 'Rechnungen 2027'));
+    const id = (await find('Rechnungen 2027')).id;
+    await clickText(page, 'Ordner verwalten');
+    await d.getByLabel('Aktion').selectOption('rename');
+    await d.getByRole('combobox', { name: 'Ordner', exact: true }).selectOption(id);
+    await d.getByLabel('Ordnername').fill('Belege');
+    await clickText(page, 'Speichern');
+    await page.waitForFunction(() => window.briefhafen.app.model.folders('probe').some((f) => f.name === 'Belege'));
+    await clickText(page, 'Posteingangsregeln');
+    await clickText(page, 'Neue Regel');
+    await d.getByLabel('Name der Regel').fill('Quittungen sammeln');
+    await d.getByLabel('Betreff enthält').fill('Quittung');
+    await d.getByLabel('Verschieben nach').selectOption(id);
+    await d.getByText('Als gelesen markieren').click();
+    await accessible(page, 'Regel anlegen');
+    await clickText(page, 'Regel aktivieren');
+    await d.getByText('Quittungen sammeln', { exact: false }).waitFor();
+    await shot(page, 'regeln');
+    const deliver = () => model(page, (a) => {
+      const m = a.graph.deliver({ subject: 'Neue Quittung' });
+      return [m.parentFolderId, m.isRead];
+    });
+    assert.deepEqual(await deliver(), [id, true]);
+    await clickText(page, 'Ausschalten');
+    await clickText(page, 'Ausschalten');
+    await d.getByText('Einschalten', { exact: true }).waitFor();
+    assert.deepEqual(await deliver(), [await model(page, (a) => a.model.role('probe', 'inbox').id), false]);
+    await clickText(page, 'Löschen');
+    await clickText(page, 'Löschen');
+    await d.getByText('Noch keine Regeln.').waitFor();
+    await clickText(page, 'Schließen');
+    await clickText(page, 'Ordner verwalten');
+    await d.getByLabel('Aktion').selectOption('delete');
+    await d.getByRole('combobox', { name: 'Ordner', exact: true }).selectOption(id);
+    await clickText(page, 'Speichern');
+    await clickText(page, 'Löschen');
+    await d.getByText(/ist belegt/).waitFor();
+    assert.ok(await find('Belege'));
+    await page.context().close();
+  });
+  await step('Automatische Antworten', async () => {
+    const page = await trial({ width: 390, height: 830, hasTouch: true });
+    const d = lastDialog(page);
+    await page.click('.open-side');
+    await page.click('[aria-label=Einstellungen]');
+    await clickText(page, 'Automatische Antworten');
+    await d.getByRole('combobox', { name: 'Abwesenheit', exact: true }).selectOption('scheduled');
+    await d.getByLabel('Beginn').fill('2026-12-23T09:00');
+    await d.getByLabel('Ende', { exact: true }).fill('2026-12-23T08:00');
+    await clickText(page, 'Speichern');
+    await d.getByText(/nach Beginn/).waitFor();
+    await d.getByLabel('Ende', { exact: true }).fill('2026-12-24T11:00');
+    await d.getByLabel('Antwort innerhalb').fill('Abwesend <bis> morgen.');
+    await d.getByLabel('Externe Empfänger').selectOption('contactsOnly');
+    await d.getByLabel('Antwort nach außen').fill('Bitte später schreiben.');
+    await fits(page, 'Automatische Antworten');
+    await accessible(page, 'Automatische Antworten');
+    await clickText(page, 'Speichern');
+    await clickText(page, 'Abbrechen');
+    await clickText(page, 'Speichern');
+    await clickText(page, 'Aktivieren');
+    await says(page, 'Automatische Antworten gespeichert.');
+    await clickText(page, 'Automatische Antworten');
+    assert.equal(await d.getByLabel('Beginn').inputValue(), '2026-12-23T09:00');
+    assert.equal(await d.getByLabel('Antwort innerhalb').inputValue(), 'Abwesend <bis> morgen.');
+    assert.equal(await d.getByLabel('Externe Empfänger').inputValue(), 'contactsOnly');
+    await d.getByRole('combobox', { name: 'Abwesenheit', exact: true }).selectOption('disabled');
+    await clickText(page, 'Speichern');
+    await d.getByText('Ordner verwalten').waitFor();
+    await page.context().close();
+  });
+  await step('Kategorien im Posteingang', async () => {
+    const page = await trial();
+    await read(page, 'Angebot 118');
+    await page.locator('.mail.open .more').first().click();
+    await page.click('.menu >> text=Kategorien');
+    await lastDialog(page).getByLabel('Hinzufügen').fill('Verein, Bestellung');
+    await clickText(page, 'Speichern');
+    await page.waitForSelector('.mail.open .mail-tags >> text=Verein');
+    await page.waitForFunction(() => window.briefhafen.app.graph.all().some((m) => m.categories.includes('Bestellung')));
+    await page.context().close();
+  });
+  await step('Termin anlegen, Gäste, ändern und absagen', async () => {
+    const page = await trial();
+    await openNew(page, 'calendar');
+    const d = lastDialog(page);
+    await d.getByLabel('Titel').fill('Neuer Steg');
+    await d.getByLabel('Ort', { exact: true }).fill('Werft');
+    await d.getByLabel('Teilnehmende').fill('bo@verein.example');
+    await d.getByLabel('Beschreibung').fill('Bitte Plan mitbringen.');
+    assert.match(await d.locator('.send-note').textContent(), /bo@verein\.example/);
+    await accessible(page, 'Termin anlegen');
+    await shot(page, 'einladung');
+    await page.keyboard.press('Escape');
+    await clickText(page, 'Abbrechen');
+    assert.equal(await d.getByLabel('Titel').inputValue(), 'Neuer Steg');
+    await clickText(page, 'Speichern');
+    assert.equal(await model(page, (a) => a.graph.mailed.length), 0);
+    await clickText(page, 'Speichern und senden');
+    await quietSync(page);
+    await page.waitForSelector('#calendar .card h2 >> text=Neuer Steg');
+    assert.equal(await model(page, (a) => a.graph.mailed.length), 1);
+    await page.click('[data-command=editEvent]');
+    await d.getByLabel('Titel').fill('Neuer Kai');
+    await clickText(page, 'Speichern');
+    await clickText(page, 'Speichern und senden');
+    await quietSync(page);
+    await page.waitForSelector('#calendar .card h2 >> text=Neuer Kai');
+    assert.equal(await model(page, (a) => a.graph.mailed.length), 2);
+    await page.click('[data-command=deleteEvent]');
+    assert.match(await d.textContent(), /bo@verein\.example/);
+    await clickText(page, 'Absagen und senden');
+    await quietSync(page);
+    assert.equal(await model(page, (a) => a.graph.mailed.length), 3);
+    await entry(page, 'Neuer Kai').waitFor({ state: 'detached' });
+    await page.context().close();
+  });
+  await step('Terminserie und Antwort aus der Post', async () => {
+    const page = await trial();
+    await openNew(page, 'calendar');
+    const d = lastDialog(page);
+    await d.getByLabel('Titel').fill('Wöchentlich am Kai');
+    await d.getByLabel('Wiederholung').selectOption('weekly');
+    await d.getByLabel('Ende der Serie').selectOption('numbered');
+    await d.getByLabel('Anzahl der Termine').fill('3');
+    await doneForm(page);
+    assert.equal(await model(page, (a) => a.shown('calendar').filter((e) => e.master && e.title === 'Wöchentlich am Kai').length), 3);
+    await entry(page, 'Wöchentlich am Kai').click();
+    await page.click('[data-command=editEvent]');
+    await clickText(page, 'Nur dieser Termin');
+    await d.getByLabel('Titel').fill('Nur am Dienstag');
+    await doneForm(page);
+    assert.equal(await model(page, (a) => a.shown('calendar').filter((e) => e.master && e.title === 'Wöchentlich am Kai').length), 2);
+    await page.click('[data-area=mail].area');
+    await page.fill('#list input[type=search]', 'Abnahme Steg');
+    await read(page, 'Abnahme Steg 4');
+    await page.locator('.invitation').getByRole('button', { name: 'Einladung beantworten' }).click();
+    await d.getByLabel('Deine Antwort').selectOption('tentative');
+    assert.match(await d.textContent(), /selma@hafen\.example/);
+    await clickText(page, 'Antwort bestätigen');
+    await quietSync(page);
+    assert.equal(await model(page, (a) => a.graph.mailed.length), 1);
+    assert.equal(await model(page, (a) => a.shown('calendar').find((e) => e.title === 'Abnahme Steg 4').answer), 'tentative');
+    await page.context().close();
+  });
+  await step('Adressbuch und Schreiben', async () => {
+    const page = await trial();
+    await openNew(page, 'contacts');
+    const d = lastDialog(page);
+    await d.getByLabel('Vorname').first().fill('Ada');
+    await d.getByLabel('Nachname', { exact: true }).fill('Test');
+    await d.getByLabel('E-Mail-Adressen').fill('ada@hafen.example');
+    await d.getByLabel('Firma').fill('Sonderwerft');
+    await accessible(page, 'Kontakt anlegen');
+    await doneForm(page);
+    await page.waitForSelector('#contacts .card >> text=Ada Test');
+    await page.fill('#contacts input[type=search]', 'Sonderwerft');
+    assert.equal(await page.locator('#contacts .record-row').count(), 1);
+    await page.click('[data-command=editcontacts]');
+    await d.getByLabel('Mobil').fill('0123');
+    await doneForm(page);
+    assert.match(await page.locator('#contacts .card').textContent(), /0123/);
+    await accessible(page, 'Adressbuch');
+    await shot(page, 'kontakte');
+    await clickText(page, 'ada@hafen.example');
+    await page.waitForSelector('#compose .chip >> text=Ada Test');
+    await page.click('#compose .chip button');
+    await page.fill('#c-to', 'Sonderwerft');
+    await page.waitForSelector('.hits [role=option] >> text=Ada Test');
+    await page.context().close();
+  });
+  await step('Aufgaben und Klingeln', async () => {
+    const page = await trial();
+    await openNew(page, 'tasks');
+    const d = lastDialog(page);
+    await d.getByLabel('Aufgabe', { exact: true }).fill('Abholung');
+    await d.getByLabel('Fällig am').fill('2026-12-24');
+    await d.getByLabel('Erinnern am').fill('2026-12-22T10:39');
+    await accessible(page, 'Aufgabe anlegen');
+    await doneForm(page);
+    await page.waitForSelector('#tasks .card >> text=Abholung');
+    await page.waitForSelector('.reminder >> text=Abholung');
+    await clickText(page, 'Fällige Erinnerungen ansehen');
+    await clickText(page, 'Schlummern');
+    await page.waitForSelector('.reminder', { state: 'hidden' });
+    await clickText(page, 'Schließen');
+    await quietSync(page);
+    assert.equal(await model(page, (a) => a.shown('tasks').find((t) => t.title === 'Abholung').remind), NOW.getTime() + 6e5);
+    await clickText(page, 'Erledigt');
+    await quietSync(page);
+    assert.ok(await model(page, (a) => a.shown('tasks').find((t) => t.title === 'Abholung').done));
+    await page.locator('#tasks .record-row', { hasText: 'Genehmigung' }).click();
+    await page.waitForSelector('#tasks .task-details >> text=Gebühr bar mitnehmen');
+    await accessible(page, 'Aufgaben');
+    await shot(page, 'aufgaben');
+    await page.context().close();
+  });
+  await step('Kurznotiz und OneNote', async () => {
+    const page = await trial();
+    await openNew(page, 'notes');
+    const d = lastDialog(page);
+    await d.getByLabel('Titel').fill('Liste am Tor');
+    await d.getByLabel('Notiz', { exact: true }).fill('Licht aus');
+    await doneForm(page);
+    await page.waitForSelector('#notes .card >> text=Licht aus');
+    await page.click('[data-command=editnotes]');
+    await d.getByRole('textbox', { name: 'Notiz', exact: true }).fill('Licht an');
+    await doneForm(page);
+    await page.waitForSelector('#notes .card >> text=Licht an');
+    await page.click('[data-command=deletenotes]');
+    await lastDialog(page).getByRole('button', { name: 'Löschen', exact: true }).click();
+    await says(page, 'Notiz zum Löschen vorgemerkt');
+    await quietSync(page);
+    assert.equal(await model(page, (a) => a.shown('notes').some((n) => n.title === 'Liste am Tor')), false);
+    await page.locator('#notes .record-row', { hasText: 'Packliste' }).click();
+    await page.frameLocator('#notes iframe').getByText('Fahrkarte').waitFor();
+    await accessible(page, 'Notizen');
+    assert.equal(await model(page, (a) => a.model.all('onenote').length), 0);
+    await clickText(page, 'OneNote');
+    await clickText(page, 'Seeschwalbe');
+    await clickText(page, 'Winterarbeit');
+    await page.frameLocator('.notebook iframe').getByText('Ruderlager bestellen', { exact: false }).waitFor();
+    await accessible(page, 'OneNote');
+    await shot(page, 'onenote');
+    assert.deepEqual(page.outside, []);
+    await page.context().close();
+  });
+  await step('Bereiche am Telefon', async () => {
+    const page = await trial({ width: 360, height: 740, colorScheme: 'dark', hasTouch: true });
+    for (const area of ['calendar', 'contacts', 'tasks', 'notes']) {
+      await openNew(page, area);
+      await fits(page, area + ' Formular');
+      await accessible(page, area + ' dunkel');
+      await page.keyboard.press('Escape');
+      if (area === 'calendar') continue;
+      await page.locator('#' + area + ' .record-row').first().tap();
+      await page.locator('#' + area + ' .card').waitFor();
+      await fits(page, area + ' Karte');
+      await accessible(page, area + ' Karte dunkel');
+      await clickText(page, 'Zurück zur Liste');
+      await page.locator('#' + area + ' .record-list').waitFor();
+    }
+    await page.context().close();
+  });
+  await step('Geplant senden und zurückholen', async () => {
+    const page = await trial();
+    await letter(page, { to: 'zeit@werft.example', subject: 'Morgen', text: 'Später' });
+    await clickText(page, 'Später senden');
+    await lastDialog(page).getByLabel('Datum und Uhrzeit').fill('2026-12-23T09:00');
+    await clickText(page, 'Versand planen');
+    await says(page, 'Versand geplant');
+    await model(page, (a) => a.sync());
+    assert.equal(await model(page, (a) => a.graph.outbound.length), 0);
+    await clickText(page, 'Zurückholen');
+    await editor(page).waitFor();
+    assert.equal((await drafts(page)).length, 1);
     await page.context().close();
   });
 

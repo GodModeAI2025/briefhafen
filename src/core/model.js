@@ -32,7 +32,8 @@ export function createModel(store, { channel = null } = {}) {
     return mine;
   };
   const load = (tables = LIVE) => inTurn(() => reload(tables));
-  const commit = (changes) => inTurn(() => write(changes));
+  // Changes that depend on what is there right now come as a function, it is asked when their turn has come.
+  const commit = (changes) => inTurn(() => write(typeof changes === 'function' ? changes() : changes));
   const clear = () =>
     inTurn(async () => {
       await store.clear();

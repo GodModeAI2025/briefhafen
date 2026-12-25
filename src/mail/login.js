@@ -1,7 +1,17 @@
 // Microsoft sign-in for a page without a server: authorization code with PKCE, whole page redirect.
 const HOST = 'https://login.microsoftonline.com/';
 const PERSONAL = '9188040d-6c67-4c5b-b112-36a304b66dad';
-const SCOPES = ['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Mail.ReadWrite', 'Mail.Send'];
+// What the mail needs, asked for at the first sign-in. Renewed with exactly what was given, never with more.
+const BASE = ['openid', 'profile', 'email', 'offline_access', 'User.Read', 'Mail.ReadWrite', 'Mail.Send'];
+// One right per area, asked for only when somebody switches the area on. An organisation may refuse any of them.
+export const RIGHTS = {
+  calendar: 'Calendars.ReadWrite',
+  contacts: 'Contacts.ReadWrite',
+  tasks: 'Tasks.ReadWrite',
+  notes: 'ShortNotes.ReadWrite',
+  onenote: 'Notes.Read',
+  mailbox: 'MailboxSettings.ReadWrite',
+};
 const GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PENDING = 'briefhafen.login';
 const TOKENS = 'briefhafen.tokens.';
@@ -15,9 +25,12 @@ export const redirectAddress = (l = location) => l.origin + l.pathname;
 export const canSignIn = (l = location) => l.protocol === 'https:' || (l.protocol === 'http:' && l.hostname === 'localhost');
 
 const EXPLAIN = [
-  [/AADSTS(9009[0-9]|900941|65001)/, 'Deine Firma verlangt die Zustimmung der IT für dieses Programm.'],
+  [/AADSTS90090\b/, 'Bei Microsoft ist gerade etwas gestört. Versuch es später noch einmal.'],
+  [/AADSTS(9009[1-9]|900941|900981|65001)/, 'Deine Firma verlangt die Zustimmung der IT für dieses Programm.'],
   [/AADSTS(50105|53003|650052|7000112)/, 'Deine Firma sperrt dieses Programm.'],
-  [/AADSTS(65004|50126)|access_denied/, 'Die Anmeldung wurde abgebrochen.'],
+  // The same number comes back after somebody has asked the IT for it.
+  [/AADSTS65004/, 'Die Anmeldung wurde abgebrochen oder nicht freigegeben. Hast du die IT darum gebeten, warte auf ihre Antwort und versuch es dann noch einmal.'],
+  [/AADSTS50126|access_denied/, 'Die Anmeldung wurde abgebrochen.'],
   [/AADSTS50194/, 'Diese Client-ID gilt nur für eine Firma. Trage unter „Mandant“ deren Kennung oder Domain ein.'],
   [/AADSTS(50020|500207|500208)/, 'Mit dieser Art von Konto geht diese Client-ID nicht.'],
   [/AADSTS(700016|90002)/, 'Microsoft kennt diese Client-ID oder den Mandanten nicht.'],
@@ -32,25 +45,39 @@ export function explain(error = '', description = '') {
   return (hit ? hit[1] : 'Microsoft hat die Anmeldung abgelehnt.') + (number ? ' (' + number + ')' : '');
 }
 export class LoginError extends Error {
-  constructor(message, { again = true } = {}) {
+  constructor(message, { again = true, refused = false } = {}) {
     super(message);
-    Object.assign(this, { kind: 'login', again });
+    Object.assign(this, { kind: 'login', again, refused });
   }
 }
+const refusal = (error, description) => new LoginError(explain(error, description), { refused: true });
 
-export async function start(account, { storage = sessionStorage, go = (u) => location.assign(u), redirect = redirectAddress(), now = Date.now() } = {}) {
+// Microsoft writes the rights as addresses or bare, encoded or not, in any case.
+const plain = (scope) => {
+  let text = String(scope || '');
+  try {
+    text = decodeURIComponent(text);
+  } catch {}
+  return text.toLowerCase().split(/\s+/).map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//, '')).filter(Boolean).join(' ');
+};
+export const areasIn = (scope) => Object.keys(RIGHTS).filter((a) => plain(scope).split(' ').includes(RIGHTS[a].toLowerCase()));
+const asking = (areas) => [...BASE, ...Object.keys(RIGHTS).filter((a) => areas.includes(a)).map((a) => RIGHTS[a])].join(' ');
+
+// areas: those that are switched on and come along. area: the one somebody just switched on.
+// Nothing here is changed before the person leaves: from some refusals Microsoft does not send anybody back.
+export async function start(account, { storage = sessionStorage, go = (u) => location.assign(u), redirect = redirectAddress(), now = Date.now(), areas = [], area = '' } = {}) {
   if (!validClient(account.clientId) || !validTenant(account.tenant)) throw new LoginError('Client-ID oder Mandant ist ungültig.');
   const verifier = random(64);
   const state = random();
   const nonce = random();
   const challenge = url64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-  storage.setItem(PENDING, JSON.stringify({ verifier, state, nonce, redirect, at: now, account }));
+  storage.setItem(PENDING, JSON.stringify({ verifier, state, nonce, redirect, at: now, account, area, scope: asking([...areas, area]) }));
   const q = new URLSearchParams({
     client_id: account.clientId,
     response_type: 'code',
     redirect_uri: redirect,
     response_mode: 'fragment',
-    scope: SCOPES.join(' '),
+    scope: asking([...areas, area]),
     state,
     nonce,
     code_challenge: challenge,
@@ -60,13 +87,13 @@ export async function start(account, { storage = sessionStorage, go = (u) => loc
   go(HOST + account.tenant + '/oauth2/v2.0/authorize?' + q);
 }
 
-async function exchange(account, fields, fetch) {
+async function exchange(account, scope, fields, fetch) {
   let res, data;
   try {
     res = await fetch(HOST + account.tenant + '/oauth2/v2.0/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: account.clientId, scope: SCOPES.join(' '), ...fields }).toString(),
+      body: new URLSearchParams({ client_id: account.clientId, scope, ...fields }).toString(),
       credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
@@ -80,8 +107,9 @@ async function exchange(account, fields, fetch) {
   // Trouble at Microsoft says nothing about this sign-in, it must not cost it.
   if (res.status === 429 || res.status >= 500 || ['temporarily_unavailable', 'server_error'].includes(data.error))
     throw Object.assign(Error('Die Anmeldung bei Microsoft antwortet gerade nicht.' + (fields.code ? ' Bitte noch einmal verbinden.' : '')), { kind: 'offline' });
-  if (!res.ok || !data.access_token) throw new LoginError(explain(data.error, data.error_description));
-  return data;
+  if (!res.ok || !data.access_token) throw refusal(data.error, data.error_description);
+  // Without a list of its own the answer holds what was asked for.
+  return { ...data, scope: plain(data.scope || scope) };
 }
 const claims = (jwt) => {
   try {
@@ -92,7 +120,7 @@ const claims = (jwt) => {
   }
 };
 const keep = (storage, key, data, now) =>
-  storage.setItem(TOKENS + key, JSON.stringify({ access: data.access_token, refresh: data.refresh_token, until: now + (data.expires_in || 3600) * 1000 }));
+  storage.setItem(TOKENS + key, JSON.stringify({ access: data.access_token, refresh: data.refresh_token, until: now + (data.expires_in || 3600) * 1000, scope: data.scope }));
 
 // Called on every start. Returns null unless Microsoft just sent the person back.
 export async function finish({ storage = sessionStorage, hash = location.hash, clean = () => history.replaceState(null, '', location.pathname), fetch = globalThis.fetch.bind(globalThis), now = Date.now() } = {}) {
@@ -103,10 +131,18 @@ export async function finish({ storage = sessionStorage, hash = location.hash, c
   storage.removeItem(PENDING);
   if (!pending || pending.state !== q.get('state') || now - pending.at > 15 * 60000)
     throw new LoginError('Diese Anmeldung gehört nicht zu diesem Tab oder ist zu alt. Bitte noch einmal verbinden.');
-  if (q.has('error')) throw new LoginError(explain(q.get('error'), q.get('error_description') || ''));
-  const { account } = pending;
+  // Whoever asked has to know for which mailbox and area it failed. The keys of the mail are still where they were.
+  // extra: Microsoft itself said no, and more was asked for than the mail needs.
+  return redeem(pending, q, { storage, fetch, now }).catch((e) => {
+    throw Object.assign(e, { account: pending.account, area: pending.area, extra: !!e.refused && areasIn(pending.scope).length > 0 });
+  });
+}
+async function redeem(pending, q, { storage, fetch, now }) {
+  if (q.has('error')) throw refusal(q.get('error'), q.get('error_description') || '');
+  const { account, area } = pending;
   const data = await exchange(
     account,
+    pending.scope,
     { grant_type: 'authorization_code', code: q.get('code'), redirect_uri: pending.redirect, code_verifier: pending.verifier },
     fetch,
   );
@@ -118,9 +154,14 @@ export async function finish({ storage = sessionStorage, hash = location.hash, c
   if (account.identity && account.identity !== identity)
     throw new LoginError('Angemeldet hat sich ' + (c.preferred_username || 'ein anderes Konto') + ', dieses Postfach gehört aber zu ' + account.address + '.');
   const key = account.key || 'ms-' + url64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity)))).slice(0, 16);
-  keep(storage, key, data, now);
+  // With an area alone nobody can fetch mail. Then the old keys are worth more than the new ones.
+  const right = data.scope.split(' ').includes('mail.readwrite') || !storage.getItem(TOKENS + key);
+  if (right) keep(storage, key, data, now);
   return {
     ...account,
+    ...(area && { area }),
+    asked: areasIn(pending.scope),
+    scope: right ? data.scope : plain(scopeIn(storage, key)),
     key,
     kind: 'graph',
     identity,
@@ -130,15 +171,28 @@ export async function finish({ storage = sessionStorage, hash = location.hash, c
   };
 }
 
+const stored = (storage, key) => JSON.parse(storage.getItem(TOKENS + key) || 'null');
+// Keys from version 0.1 carry no list, they were given for the mail alone.
+const scopeIn = (storage, key) => stored(storage, key)?.scope || asking([]);
+// The areas this tab may fetch. Another tab may hold keys with more or fewer rights for the same mailbox.
+export const allowed = (account, storage = sessionStorage) => (stored(storage, account.key) ? areasIn(scopeIn(storage, account.key)) : []);
+
 // Tokens live in this tab only and disappear when it closes.
 export function tokenSource(account, { storage = sessionStorage, fetch = globalThis.fetch.bind(globalThis), now = () => Date.now() } = {}) {
   let running = null;
-  const read = () => JSON.parse(storage.getItem(TOKENS + account.key) || 'null');
+  const read = () => stored(storage, account.key);
   const renew = async () => {
     const t = read();
     if (!t?.refresh) throw new LoginError('Dieses Postfach ist in diesem Tab noch nicht verbunden.');
+    const areas = areasIn(scopeIn(storage, account.key));
+    const ask = (areas) => exchange(account, asking(areas), { grant_type: 'refresh_token', refresh_token: t.refresh }, fetch);
     try {
-      keep(storage, account.key, { refresh_token: t.refresh, ...(await exchange(account, { grant_type: 'refresh_token', refresh_token: t.refresh }, fetch)) }, now());
+      // A right that was taken back must not cost the mail its keys. So once more with the mail alone before anything is thrown away.
+      const data = await ask(areas).catch((e) => {
+        if (e.kind !== 'login' || !areas.length) throw e;
+        return ask([]);
+      });
+      keep(storage, account.key, { refresh_token: t.refresh, ...data }, now());
     } catch (e) {
       if (e.kind === 'login') storage.removeItem(TOKENS + account.key);
       throw e;

@@ -20,6 +20,21 @@ test('Erster Abgleich holt Ordner, Rollen und Post im Zeitraum', async () => {
   assert.deepEqual(s.model.count(s.model.role('konto', 'inbox')), { total: 120, unread: 120 });
 });
 
+test('Eine Kategorie ergänzt die bisherigen je Nachricht und lässt sich gemeinsam zurücknehmen', async () => {
+  const s = await setup();
+  s.graph.deliver(mail('A', 1, { categories: ['Blau'] }));
+  s.graph.deliver(mail('B', 1, { categories: ['Rot'] }));
+  await s.run();
+  const undo = await s.actions.patch([s.by('A'), s.by('B')], (m) => ({ categories: [...m.categories, 'Neu'] }));
+  await s.run();
+  assert.deepEqual(s.by('A').categories, ['Blau', 'Neu']);
+  assert.deepEqual(s.by('B').categories, ['Rot', 'Neu']);
+  await undo();
+  await s.run();
+  assert.deepEqual(s.by('A').categories, ['Blau']);
+  assert.deepEqual(s.by('B').categories, ['Rot']);
+});
+
 test('Danach kommen nur Änderungen, neue Post wird gemeldet', async () => {
   const s = await setup();
   const old = s.graph.deliver(mail('Alt'));

@@ -1,9 +1,9 @@
 {
   "name": "briefhafen",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "private": true,
-  "description": "Mail in einer einzigen HTML-Datei, für Microsoft 365, Outlook.com und Maildateien",
+  "description": "Post, Kalender, Kontakte, Aufgaben und Notizen in einer HTML-Datei für Microsoft 365 und Outlook.com",
   "engines": { "node": ">=22" },
   "scripts": {
     "build": "node scripts/build.mjs",

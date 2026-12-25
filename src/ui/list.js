@@ -4,7 +4,7 @@ import { buildRows, forServer, FILTERS, SORTS, shortDate } from './view.js';
 import { STATES } from './compose.js';
 import { bare } from '../mail/check.js';
 
-const WORDS = ['von:', 'an:', 'betreff:', 'hat:anhang', 'ist:ungelesen', 'vor:', 'nach:'];
+const WORDS = ['von:', 'an:', 'betreff:', 'kategorie:', 'hat:anhang', 'ist:ungelesen', 'vor:', 'nach:'];
 const AHEAD = 400;
 const OUT = ['sentitems', 'drafts', 'outbox'];
 

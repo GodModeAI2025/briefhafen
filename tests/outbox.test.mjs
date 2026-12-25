@@ -591,6 +591,21 @@ test('Die Nachricht, auf die geantwortet wird, gibt es nicht mehr: der Text geht
   assert.equal(s.graph.outbound.length, 1);
 });
 
+test('Geplanter Versand bleibt auch nach Neustart bis zur gewählten Minute im Postausgang', async () => {
+  const s = await setup();
+  await put(s, draft({ scheduled: true, sendAt: NOW + 864e5 }));
+  await s.run();
+  assert.equal(s.graph.outbound.length, 0);
+  const c = clocked(s);
+  c.pass(1439);
+  await c.run();
+  assert.equal(s.graph.outbound.length, 0);
+  c.pass(1);
+  await c.run();
+  await c.run();
+  assert.equal(s.graph.outbound.length, 1);
+});
+
 test('Sendezeit weit in der Zukunft, weil die Uhr falsch ging: gleich senden', async () => {
   const s = await setup();
   await put(s, draft({ sendAt: NOW + 864e5 }));

@@ -13,10 +13,11 @@ export function createActions(model, { wake = () => {}, now = () => Date.now() }
   // The way back, with the number of messages that really changed. Going it tells how many of them came back.
   const counted = (list, back) => Object.assign(back, { n: list.length });
   async function patch(list, local) {
-    const before = fresh(list).filter((m) => Object.entries(local).some(([k, v]) => JSON.stringify(m[k]) !== JSON.stringify(v)));
+    const before = fresh(list).map((m) => [m, typeof local === 'function' ? local(m) : local])
+      .filter(([m, change]) => Object.entries(change).some(([k, v]) => JSON.stringify(m[k]) !== JSON.stringify(v)));
     if (!before.length) return null;
-    await write(before.map((m) => [m, local]));
-    return counted(before, () => write(before.map((m) => [m, Object.fromEntries(Object.keys(local).map((k) => [k, m[k]]))])));
+    await write(before);
+    return counted(before, () => write(before.map(([m, change]) => [m, Object.fromEntries(Object.keys(change).map((k) => [k, m[k]]))])));
   }
   async function write(pairs) {
     const put = [];

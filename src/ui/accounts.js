@@ -1,31 +1,44 @@
 // Connecting a mailbox, taking it out again, and wiping everything in this browser.
 import { h, icon, button, dialog, ask, field, toast } from './dom.js';
 import { keyOf } from '../core/model.js';
-import { start, forget, canSignIn, redirectAddress, validClient, validTenant } from '../mail/login.js';
+import { OWNED } from '../core/store.js';
+import { clearMarks } from '../core/remind.js';
+import { areasOn, waiting } from '../mail/areas.js';
+import { RIGHTS, allowed, start, forget, canSignIn, redirectAddress, validClient, validTenant } from '../mail/login.js';
 
 const SCOPES = ['User.Read', 'Mail.ReadWrite', 'Mail.Send'];
+// What each area asks Microsoft for and what for, said before the page goes there.
+const ASKS = {
+  calendar: ['deine Kalender lesen und ändern', 'Damit siehst du hier deine Termine und kannst welche anlegen, ändern und Einladungen beantworten.'],
+  contacts: ['deine Kontakte lesen und ändern', 'Damit siehst du hier dein Adressbuch, und beim Schreiben werden Adressen daraus vorgeschlagen.'],
+  tasks: ['deine Aufgaben aus Microsoft To Do lesen und ändern', 'Damit siehst du hier deine Erinnerungen und kannst sie abhaken. In vielen Firmen muss die IT dieses Recht erst freigeben.'],
+  notes: ['deine Kurznotizen aus Outlook lesen und ändern', 'Damit kannst du sie hier lesen und weiterschreiben.'],
+  onenote: ['deine Notizbücher in OneNote lesen', 'Ändern kann Briefhafen dort nichts.'],
+  mailbox: ['deine Postfacheinstellungen lesen und ändern', 'Damit kannst du Regeln für neue Nachrichten und automatische Antworten bei Microsoft verwalten. Beides wirkt auch bei geschlossenem Briefhafen.'],
+};
 const count = (n, one, many) => n > 0 && (n === 1 ? one : n + ' ' + many);
 
 export function createAccounts(app) {
   // Microsoft takes over the whole page. Everything typed must be stored before that.
-  async function go(account) {
+  async function go(account, options) {
     await app.compose.save();
     if (app.unsafe()) throw Error('Dieser Browser kann hier nichts sichern. Entwürfe und Post im Postausgang gingen bei der Anmeldung verloren. Verwirf sie zuerst oder kopiere den Text heraus.');
     app.leaving = true;
     try {
-      await start(account);
+      await start(account, options);
     } catch (e) {
       app.leaving = false;
       throw e;
     }
   }
   // Without an account it asks for a new one, otherwise it signs the known one in again.
-  async function connect(account) {
+  // area: one that shall come along from now on, beside those that are on already.
+  async function connect(account, area = '') {
     if (!canSignIn()) return elsewhere();
     if (account) {
       toast('Weiter zu Microsoft', null, 20);
       const { key, identity, address, name, clientId, tenant } = account;
-      return go({ key, identity, address, name, clientId, tenant });
+      return go({ key, identity, address, name, clientId, tenant }, { area, areas: areasOn(account) });
     }
     const known = app.model.setting('client', {});
     const client = h('input', { type: 'text', value: known.clientId || '', placeholder: '00000000-0000-0000-0000-000000000000', autocomplete: 'off', spellcheck: 'false', required: true });
@@ -35,6 +48,7 @@ export function createAccounts(app) {
       wide: true,
       body: h('div', { class: 'connect' },
         h('p', {}, 'Microsoft lässt nur Programme an ein Postfach, die dort eingetragen sind. Den Eintrag machst du oder deine IT einmal selbst, heraus kommt eine Client-ID. Dein Kennwort sieht Briefhafen nie, die Anmeldung läuft auf der Seite von Microsoft.'),
+        location.hostname.endsWith('.github.io') && h('p', { class: 'warning' }, 'Diese öffentliche Vorschau teilt den Browserspeicher mit anderen Projekten auf derselben Domain. Für echte Post bitte die Datei unter einer eigenen Domain oder mit npm start auf localhost verwenden.'),
         h('div', { class: 'pair' },
           field('Client-ID', client, 'Bei Microsoft heißt sie „Application (client) ID“.'),
           field('Mandant', tenant, '„common“ passt, wenn der Eintrag alle Arten von Konten zulässt, „consumers“ bei nur privaten. Gilt er für eine Firma, gehört hier deren Domain oder Kennung hin.')),
@@ -51,6 +65,30 @@ export function createAccounts(app) {
       ],
       ready: () => client.focus(),
     });
+  }
+  // Switches an area of a mailbox on or off for a person: says first what Microsoft will ask or what gets lost. false: left as it was.
+  async function turn(account, area, on) {
+    const { name } = app.AREAS[area];
+    if (!on) {
+      const n = app.waiting(account.key, area);
+      if (n && !(await ask(`${name} ausschalten?`, `${n === 1 ? 'Eine Änderung wartet' : n + ' Änderungen warten'} noch und ${n === 1 ? 'geht' : 'gehen'} dabei verloren, denn Microsoft weiß noch nichts davon. Was schon bei Microsoft liegt, bleibt dort.`, 'Ausschalten', { danger: true }))) return false;
+      await app.areaOff(account.key, area);
+      return true;
+    }
+    if (!app.trial && !allowed(account).includes(area)) {
+      if (!canSignIn()) return elsewhere(), false;
+      const [what, why] = ASKS[area];
+      const go = await dialog({
+        title: name + ' einschalten',
+        body: h('div', { class: 'connect' },
+          h('p', {}, `Microsoft fragt dich gleich, ob Briefhafen ${what} darf (`, h('code', {}, RIGHTS[area]), `). ${why}`),
+          h('p', { class: 'soft' }, `Es geht um ${account.address}. Sagst du oder deine IT Nein, bleibt alles, wie es ist, und die Post läuft weiter.`)),
+        buttons: [{ label: 'Abbrechen', value: 0 }, { label: 'Weiter zu Microsoft', main: true }],
+      });
+      if (!go) return false;
+    }
+    await app.areaOn(account.key, area);
+    return true;
   }
   function steps() {
     const address = h('output', { class: 'redirect' }, redirectAddress());
@@ -95,7 +133,7 @@ export function createAccounts(app) {
     const lost = [
       count(writing, 'ein Entwurf, der nur hier liegt', 'Entwürfe, die nur hier liegen'),
       count(drafts.length - writing, 'eine Nachricht im Postausgang', 'Nachrichten im Postausgang'),
-      count(mine('ops').length, 'eine Änderung, von der Microsoft noch nichts weiß', 'Änderungen, von denen Microsoft noch nichts weiß'),
+      count(mine('ops').length + waiting(model, account.key), 'eine Änderung, von der Microsoft noch nichts weiß', 'Änderungen, von denen Microsoft noch nichts weiß'),
     ].filter(Boolean);
     const text = account.kind === 'file'
       ? 'Die geöffneten Mails verschwinden aus diesem Browser. Deine Dateien auf der Platte bleiben, wie sie sind.'
@@ -104,13 +142,18 @@ export function createAccounts(app) {
     // Without a token a running sync stops at its next request and hands over the lock, one in another tab after the page it is reading.
     if (!app.trial) forget(account), app.calls.postMessage(account.key);
     await app.alone(account.key, async () => {
-      const keys = (t) => ({ del: mine(t).map((x) => x.key) });
+      // The texts by the beginning of their key. One whose message is already gone would stay for good.
+      const owned = () => Object.fromEntries(OWNED.map((t) => [t, t === 'bodies' ? { under: keyOf(account.key, '') } : { del: mine(t).map((x) => x.key) }]));
       // Only what is known here gets deleted, and another tab may store more until the mailbox is gone. The second time finds that, and after it nothing can come.
       for (let i = 0; i < 2; i++) {
         if (model.store.kind !== 'memory') await model.load();
-        // The texts by the beginning of their key. One whose message is already gone would stay for good.
-        await model.commit({ accounts: { del: [account.key] }, folders: keys('folders'), messages: keys('messages'), bodies: { under: keyOf(account.key, '') }, drafts: keys('drafts'), ops: keys('ops'), settings: { del: ['signature.' + account.key] } });
+        await model.commit({ accounts: { del: [account.key] }, ...owned(), settings: { del: ['signature.' + account.key] } });
       }
+      await clearMarks(model, account.key);
+      // Where nothing can be kept, nothing lies there either.
+      try {
+        if (!app.trial) localStorage.removeItem('briefhafen.onenote.' + account.key);
+      } catch {}
     });
     app.engines.delete(account.key);
     return true;
@@ -128,7 +171,7 @@ export function createAccounts(app) {
   }
 
   app.register({
-    connect: { label: 'Microsoft-Konto verbinden', hint: 'Microsoft 365 oder Outlook.com, mit einer eigenen Client-ID. Wie du sie bekommst, steht dabei.', icon: 'log-in', when: () => !app.trial, run: () => connect() },
+    connect: { label: 'Microsoft-Konto verbinden', area: '*', hint: 'Microsoft 365 oder Outlook.com, mit einer eigenen Client-ID. Wie du sie bekommst, steht dabei.', icon: 'log-in', when: () => !app.trial, run: () => connect() },
   });
-  return { connect, remove, wipe };
+  return { connect, turn, remove, wipe };
 }

@@ -45,16 +45,25 @@ export function toast(text, action = null, seconds = 6) {
 
 let titles = 0;
 // Resolves with the value of the pressed button, or null when dismissed.
-export function dialog({ title, body, buttons = [], wide = false, ready = () => {} }) {
+export function dialog({ title, body, buttons = [], wide = false, ready = () => {}, guard = false, note }) {
   return new Promise((ok) => {
     let value = null;
+    let dirty = false;
+    let busy = false;
+    const leave = async () => {
+      if (busy) return;
+      if (dirty && !(await ask('Änderungen verwerfen?', 'Deine Eingaben sind noch nicht gesichert.', 'Verwerfen', { danger: true }))) return;
+      d.close();
+    };
+    const warn = (e) => { if (dirty) e.preventDefault(); };
     const id = 'dialog-title' + ++titles;
     const d = h(
       'dialog',
       { class: wide ? 'wide' : '', 'aria-labelledby': id },
       h('form', { method: 'dialog', novalidate: true, onsubmit: (e) => e.preventDefault() },
-        h('header', {}, h('h2', { id }, title), iconButton('Schließen', 'x', () => d.close())),
+        h('header', {}, h('h2', { id }, title), iconButton('Schließen', 'x', leave)),
         h('div', { class: 'dialog-body' }, body),
+        note,
         h('p', { class: 'dialog-error', role: 'alert' }),
         buttons.length
           ? h('footer', {}, buttons.map((b) =>
@@ -63,6 +72,11 @@ export function dialog({ title, body, buttons = [], wide = false, ready = () => 
                 class: b.danger ? 'danger' : b.main ? 'main' : '',
                 onclick: async (e) => {
                   e.preventDefault();
+                  if (busy) return;
+                  if (b.cancel) return leave();
+                  busy = true;
+                  const trigger = e.currentTarget;
+                  trigger.disabled = true;
                   const error = d.querySelector('.dialog-error');
                   error.textContent = '';
                   try {
@@ -72,21 +86,34 @@ export function dialog({ title, body, buttons = [], wide = false, ready = () => 
                     d.close();
                   } catch (x) {
                     error.textContent = x.message;
+                  } finally {
+                    if (d.open && document.activeElement === document.body) trigger.focus();
+                    trigger.disabled = busy = false;
                   }
                 },
               }, b.label)))
           : null,
       ),
     );
+    if (guard) {
+      d.querySelector('.dialog-body').addEventListener('input', () => (dirty = true));
+      addEventListener('beforeunload', warn);
+    }
     d.addEventListener('cancel', (e) => {
-      if (e.target !== d) e.stopPropagation();
+      if (e.target !== d) return e.stopPropagation();
+      e.preventDefault();
+      leave();
     });
     // The browser itself has given the focus back by now. Doing it again here would take it from where the person went meanwhile.
     d.addEventListener('close', () => {
+      removeEventListener('beforeunload', warn);
+      if (d.contains(messages)) (Array.from(document.querySelectorAll('dialog[open]')).at(-1) || document.body).append(messages);
       d.remove();
       ok(value);
     });
     document.body.append(d);
+    const messages = document.querySelector('#toast');
+    d.append(messages);
     d.showModal();
     ready(d);
   });

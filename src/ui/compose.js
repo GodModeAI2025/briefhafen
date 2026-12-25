@@ -7,6 +7,8 @@ import { uid, keyOf } from '../core/model.js';
 import { fileOf } from '../core/store.js';
 import { parseAddresses, problems, validAddress, NO_COPY } from '../mail/outbox.js';
 import { safeLink, clean } from '../mail/check.js';
+import { editDialog, input, readTime } from './forms.js';
+import { wall } from '../core/times.js';
 
 const SAVE_AFTER = 1000;
 const NOTE = 'briefhafen.notiz.'; // + key of the draft, see stash()
@@ -199,6 +201,7 @@ export function createCompose(app, root) {
 
   // ---- opening and closing ----
   async function write(d) {
+    app.openArea('mail');
     if (open?.d.key === d.key) return open.focus();
     await close(false, true);
     const { model } = app;
@@ -331,7 +334,7 @@ export function createCompose(app, root) {
       const { own, serverId, seen, words, had } = x;
       left = own ? { message: serverId, seen } : null;
       return {
-        ...x, ...NO_COPY, error: '', sendAt: 0, state: 'draft', rev: x.rev + 1,
+        ...x, ...NO_COPY, error: '', sendAt: 0, scheduled: false, state: 'draft', rev: x.rev + 1,
         ...(serverId && !own ? { serverId, seen, words, had } : {}),
         // An unanswered "send" may still be worked off. Before the next one the outbox looks what became of this copy.
         ...(x.attemptedAt ? { former: serverId } : {}),
@@ -364,7 +367,22 @@ export function createCompose(app, root) {
     end(o);
     app.remember('Entwurf verworfen', back);
   }
-  async function send() {
+  async function plan() {
+    const o = open;
+    if (!o || o.busy) return;
+    const time = input(wall(Date.now() + 36e5).slice(0, 16), 'datetime-local');
+    const at = await editDialog({
+      title: 'Später senden', wide: false, action: 'Versand planen', focus: time,
+      body: [field('Datum und Uhrzeit', time), h('p', {}, 'Die Nachricht wartet in diesem Browser. Zum Versenden muss Briefhafen offen und verbunden sein. Sonst geht sie erst beim nächsten Abgleich hinaus.')],
+      run: () => {
+        const when = readTime(time.value);
+        if (when <= Date.now()) throw Error('Wähle einen Zeitpunkt in der Zukunft.');
+        return when;
+      },
+    });
+    if (at && o === open) return send(at);
+  }
+  async function send(planned = 0) {
     const o = open;
     if (!o) return;
     // Pressed again while it waits: now what stands there by now is meant.
@@ -393,7 +411,8 @@ export function createCompose(app, root) {
       const wait = o.model.setting('wait', 10);
       await save().catch(() => {});
       if (open === o) same();
-      if (open !== o || !(await turn(o, () => put(o, { ...all, html: forEditor(d.html), rest: {}, state: 'waiting', sendAt: Date.now() + wait * 1000 })))) return;
+      if (planned && planned <= Date.now()) throw Error('Der gewählte Zeitpunkt ist schon vorbei. Bitte plane den Versand erneut.');
+      if (open !== o || !(await turn(o, () => put(o, { ...all, html: forEditor(d.html), rest: {}, state: 'waiting', scheduled: !!planned, sendAt: planned || Date.now() + wait * 1000 })))) return;
       end(o);
       app.queued(o.d, wait);
     } finally {
@@ -458,6 +477,7 @@ export function createCompose(app, root) {
       h('div', { class: 'bar' },
         iconButton('Sichern und zurück', 'arrow-left', () => app.attempt(close), { class: 'back' }),
         button('Senden', 'send', () => app.attempt(send), { class: 'main', title: 'Senden (' + (/Mac|iP/.test(navigator.platform) ? '⌘' : 'Strg') + ' und Eingabe)' }),
+        iconButton('Später senden', 'clock-arrow-up', () => app.attempt(plan)),
         iconButton('Dateien anhängen', 'paperclip', () => chooseFiles.click(), { class: 'attach' }),
         high,
         o.state,
@@ -569,7 +589,7 @@ export function createCompose(app, root) {
     function look(on = true) {
       const text = input.value;
       hits = on
-        ? suggestions(app.model.all('messages').filter((m) => !app.HIDDEN.includes(app.roleOf(m))), text, { sent: (m) => app.roleOf(m) === 'sentitems', own: app.own() }).filter((p) => !has(p)).slice(0, 6)
+        ? suggestions(app.model.all('messages').filter((m) => !app.HIDDEN.includes(app.roleOf(m))), text, { sent: (m) => app.roleOf(m) === 'sentitems', own: app.own(), contacts: app.shown('contacts').filter((c) => c.account === open?.d.account && app.isOn(app.account(c), 'contacts')) }).filter((p) => !has(p)).slice(0, 6)
         : [];
       box.replaceChildren(...hits.map((p, i) => h('div', { role: 'option', id: `${id}-hit-${i}`, onmousedown: (e) => e.preventDefault(), onclick: () => (add([p], true), input.focus()) }, avatar(p), h('span', {}, h('b', {}, nameOfPerson(p)), p.name && h('small', {}, p.address)))));
       box.hidden = !hits.length;
@@ -872,6 +892,7 @@ export function createCompose(app, root) {
   });
   return {
     write,
+    to: (account, person) => write(blank(account, { to: [person] })),
     close,
     resume,
     reopen,

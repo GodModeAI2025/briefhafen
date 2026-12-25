@@ -50,18 +50,22 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
     active++;
   };
 
-  async function call(method, path, { body, prefer = [], immutable = true, background = false, repeat = method !== 'POST', raw = false, timeout = 30000, again = () => {} } = {}) {
+  // patient: false gives up instead of waiting. The areas beside the mail ask that way, their next turn comes by itself and the mail must not wait for them.
+  async function call(method, path, { body, prefer = [], headers: more = {}, immutable = true, background = false, patient = true, repeat = method !== 'POST', raw = false, timeout = 30000, again = () => {} } = {}) {
     const url = path.startsWith('https:') ? path : ROOT + path;
     // Links from responses are followed too, so the token must never leave this host.
     if (!url.startsWith(ROOT + '/')) throw new GraphError('refused', 0, 'fremde Adresse');
+    const wishes = [...(immutable ? ['IdType="ImmutableId"'] : []), ...prefer].join(', ');
     const headers = {
-      Prefer: [...(immutable ? ['IdType="ImmutableId"'] : []), ...prefer].join(', '),
+      ...(wishes && { Prefer: wishes }),
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...more,
     };
     let renewed = false;
     let lost = false;
     for (let attempt = 1; ; attempt++) {
       const paused = pausedUntil > now();
+      if (paused && !patient) throw new GraphError('busy');
       if (paused) await sleep(Math.min(pausedUntil - now(), 60000));
       // What the caller checked may no longer hold after a wait. again() looks once more and throws when it does not.
       if (paused || attempt > 1) await again(lost);
@@ -86,7 +90,7 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
       } catch {
         // Nothing readable came back. Repeating is only safe when a second run changes nothing.
         if (!repeat) throw new GraphError('unsure');
-        if (attempt >= 3) throw new GraphError('offline');
+        if (attempt >= 3 || !patient) throw new GraphError('offline');
         res = null;
       } finally {
         release();
@@ -108,7 +112,7 @@ export function createClient({ fetch, token, sleep = (ms) => new Promise((ok) =>
         if (res.status !== 429 && !repeat) throw new GraphError('unsure', res.status, code);
         const pause = seconds(res.headers.get('Retry-After'));
         if (pause) pausedUntil = Math.max(pausedUntil, now() + pause * 1000);
-        if (attempt >= 4 || pause > 60) throw new GraphError('busy', res.status, code);
+        if (attempt >= 4 || pause > 60 || !patient) throw new GraphError('busy', res.status, code);
         if (!pause) await sleep(1000 * 2 ** (attempt - 1));
         continue;
       }

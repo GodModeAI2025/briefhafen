@@ -24,6 +24,19 @@ Du brauchst ein Azure-Konto mit aktivem Abonnement und darin mindestens die Roll
 5. Links **Manage > Authentication** öffnen, **Add Redirect URI** und dort **Single-page application** wählen. Eintragen, was Briefhafen im Dialog „Microsoft-Konto verbinden“ anzeigt, Zeichen für Zeichen, auch den Schrägstrich am Ende. Mit **Configure** abschließen. Die Art „Web“ klappt nicht.
 6. Links **API permissions** öffnen und für **Microsoft Graph** diese Rechte der Art **Delegated** hinzufügen: `User.Read`, `Mail.ReadWrite`, `Mail.Send`.
 
+Zusätzliche Rechte werden erst beim Einschalten des jeweiligen Bereichs angefordert. Sie gelten für das gewählte Konto. Wird eine Freigabe verweigert, kann die Post weiterlaufen. Je nach Mandant muss die IT die Verwendung vorab genehmigen.
+
+| Bereich | Delegiertes Recht in Microsoft Graph |
+| --- | --- |
+| Kalender und Einladungen | `Calendars.ReadWrite` |
+| Kontakte | `Contacts.ReadWrite` |
+| Aufgaben und ihre Erinnerungen | `Tasks.ReadWrite` |
+| Kurznotizen | [`ShortNotes.ReadWrite`](https://learn.microsoft.com/en-us/graph/api/note-get?view=graph-rest-1.0) |
+| OneNote zum Lesen | `Notes.Read` |
+| [Regeln](https://learn.microsoft.com/en-us/graph/api/mailfolder-post-messagerules?view=graph-rest-1.0) und [automatische Antworten](https://learn.microsoft.com/en-us/graph/api/user-update-mailboxsettings?view=graph-rest-1.0) | `MailboxSettings.ReadWrite` |
+
+Das Ausschalten entfernt die örtlichen Daten dieses Bereichs und stoppt die Nutzung in Briefhafen. Zum Widerruf einer erteilten Microsoft-Berechtigung verwende die Kontoverwaltung von Microsoft. Wenn die IT den Zugriff einschränkt, gilt diese Einschränkung weiterhin.
+
 Ein Geheimnis („client secret“) wird nicht gebraucht. Leg keins an, in einer Webseite könnte es jeder lesen.
 
 | Auswahl bei „Supported account types“ | Mandant in Briefhafen |

@@ -1,6 +1,8 @@
 // The trial mailbox. People, places and firms are invented, all addresses end in .example.
 import { picture, paper } from 'briefhafen:assets';
 import { createGraph, recipient } from './mail/probe.js';
+import { RIGHTS } from './mail/login.js';
+import { fillAreas } from './demo-areas.js';
 
 const PEOPLE = {
   mira: ['mira@hafen.example', 'Mira Falk'],
@@ -40,7 +42,7 @@ const LETTER = `<style>.fuss a{color:#0d5866}@media(max-width:480px){.halb{displ
 </table></td></tr></table><img src="https://zaehler.rundbrief.example/o.gif?leser=2291" width="1" height="1" alt=""></div>`;
 
 export function trialGraph() {
-  const graph = createGraph();
+  const graph = createGraph({ rights: Object.values(RIGHTS) });
   const now = Date.now();
   const iso = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, 'Z');
   const ago = (minutes) => iso(now - minutes * 6e4);
@@ -146,6 +148,6 @@ export function trialGraph() {
   put(day(14, '08:45'), 'deleteditems', 'paket', 'Deine Sendung wurde zugestellt', 'Die Sendung liegt in deinem Briefkasten.', { text: true });
   put(day(1, '22:08'), 'drafts', 'mira', 'Einladung zum Sommerfest', p('Liebe Nachbarn,', 'am 20. Juni wird am Kai gefeiert, mit Akkordeon, Posaune und genug Kohle für alle.'), { to: ['ida'], isDraft: true });
   put(day(19, '21:30'), 'drafts', 'mira', 'Frage zum Liegeplatz', p('Guten Tag,', 'ist der Platz neben der Treppe noch'), { to: ['verein'], isDraft: true });
-  return graph;
+  return fillAreas(graph, { now, picture });
 }
-export const TRIAL = { key: 'probe', kind: 'graph', address: 'mira@hafen.example', name: 'Mira Falk' };
+export const TRIAL = { key: 'probe', kind: 'graph', address: 'mira@hafen.example', name: 'Mira Falk', areas: Object.fromEntries(Object.keys(RIGHTS).map((a) => [a, { on: true }])) };

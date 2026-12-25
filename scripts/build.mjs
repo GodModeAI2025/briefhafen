@@ -9,9 +9,10 @@ const read = (path) => readFileSync(path, 'utf8');
 const sha = (data, as) => createHash('sha256').update(data).digest(as);
 const TEST = process.argv.includes('--test');
 
-const ICONS = `archive arrow-left arrow-up-down bold check chevron-down chevron-right circle-alert clock-arrow-up cloud-off code copy download ellipsis eraser file
-  file-archive file-image file-text flag folder folder-input folder-open forward image image-off inbox italic keyboard link list list-ordered log-in mail mail-open
-  mail-check menu paperclip pen-line plus printer refresh-cw reply reply-all search send server settings shield-alert text-quote trash-2 triangle-alert underline undo-2 x`.split(/\s+/);
+const ICONS = `archive arrow-left arrow-up-down ban bell bold calendar-days check chevron-down chevron-left chevron-right circle circle-alert circle-check circle-help circle-x clock clock-arrow-up cloud-off code copy download ellipsis eraser external-link eye eye-off file
+  list-checks notebook sticky-note
+  file-archive file-image file-text flag tag folder folder-input folder-open forward image image-off inbox italic keyboard link list list-ordered log-in mail mail-open
+  lock mail-check map-pin menu paperclip pen-line plus printer refresh-cw repeat reply reply-all search send server settings shield-alert text-quote trash-2 triangle-alert underline undo-2 user users video x`.split(/\s+/);
 const shape = (name) => read(`node_modules/lucide-static/icons/${name}.svg`).replace(/<!--.*?-->/s, '').replace(/^\s*<svg[^>]*>|<\/svg>\s*$/g, '').replace(/\s*\n\s*/g, ' ').trim();
 const used = new Set();
 const assets = {

@@ -1,9 +1,11 @@
 // Every record carries a string "key". Both stores apply one write() completely or not at all.
 // A change per table is { put, del, under }, "under" deletes all keys that begin with it.
 // Only bodies know "under", the model keeps all other tables in memory and would not notice.
-export const TABLES = ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'ops', 'settings'];
-// What belongs to a mailbox and goes with it.
-const OWNED = ['folders', 'messages', 'bodies', 'drafts', 'ops'];
+// What the second row holds came with version 0.2. Changes that wait for one of those areas are jobs, those of the mail are ops.
+export const TABLES = ['accounts', 'folders', 'messages', 'bodies', 'drafts', 'ops', 'settings',
+  'calendars', 'events', 'contacts', 'lists', 'tasks', 'notes', 'onenote', 'jobs'];
+// What belongs to a mailbox and goes with it. Everything that takes a mailbox away reads it from here.
+export const OWNED = TABLES.filter((t) => !['accounts', 'settings'].includes(t));
 
 // Files of a draft lie in the database as bytes: WebKit loses Blobs that are read from it and written back.
 // shortcut: every reading of the drafts takes their files into memory, every saving writes them again. Give files records of their own once many large ones wait at a time.
@@ -49,15 +51,18 @@ const wait = (r) =>
     r.onerror = () => no(r.error);
   });
 
-export async function browserStore(name = 'briefhafen') {
-  const open = indexedDB.open(name, 1);
+const HELD = 'Ein anderer Tab hält den Speicher noch in einer alten Fassung offen. Schließe ihn und lade diese Seite neu.';
+export async function browserStore(name = 'briefhafen', patience = 10000) {
+  const open = indexedDB.open(name, 2);
   open.onupgradeneeded = () => {
     for (const t of TABLES) if (!open.result.objectStoreNames.contains(t)) open.result.createObjectStore(t, { keyPath: 'key' });
   };
   const db = await new Promise((ok, no) => {
-    open.onsuccess = () => ok(open.result);
+    let late = 0;
+    open.onsuccess = () => (late === true ? open.result.close() : (clearTimeout(late), ok(open.result)));
     open.onerror = () => no(open.error);
-    open.onblocked = () => no(Error('Ein anderer Tab hält den Speicher noch in einer alten Fassung offen.'));
+    // A tab with 0.1 lets go by itself once its last writing is through. One that sleeps may never do so, and nobody waits for that.
+    open.onblocked = () => (late ||= setTimeout(() => ((late = true), no(Object.assign(Error(HELD), { held: true }))), patience));
   });
   db.onversionchange = () => db.close();
   const done = (tx) =>

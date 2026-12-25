@@ -42,7 +42,7 @@ export function extractImages(html, make = () => crypto.randomUUID()) {
   return { html: out, files };
 }
 // Long before this a wait has ended, whatever the clock says: a draft from "tomorrow" was written while it ran ahead.
-export const due = (d, now = Date.now()) => d.sendAt <= now || d.sendAt > now + 60000;
+export const due = (d, now = Date.now()) => d.sendAt <= now || (!d.scheduled && d.sendAt > now + 60000);
 // How long an unanswered "send" stays open. Microsoft works orders off later, sometimes by minutes.
 const PATIENCE = 5 * 60000;
 // All a draft knows about its copy in the mailbox. Without that copy none of it may stay.

@@ -1,8 +1,9 @@
 // Every choice counts at once, there is nothing to confirm.
 import { h, icon, button, dialog, size } from './dom.js';
 import { avatar } from './list.js';
+import { manageFolders, manageRules, manageReplies } from './mailbox.js';
 
-export function createSettings(app, { remove, wipe }) {
+export function createSettings(app, { turn, remove, wipe }) {
   async function open() {
     const { model } = app;
     let error = null;
@@ -23,6 +24,27 @@ export function createSettings(app, { remove, wipe }) {
         hint && h('small', {}, hint));
     const part = (title, ...kids) => h('section', {}, h('h3', {}, title), kids);
 
+    // One switch per area. Beside one that is off stands why, if somebody else switched it off.
+    const areas = (a) => {
+      const list = app.offered(a);
+      return list.length > 0 && h('fieldset', { class: 'choice' }, h('legend', {}, 'Neben der Post'), list.map((area) => {
+        const { name, under } = app.AREAS[area];
+        const { on = false, why = '' } = a.areas?.[area] || {};
+        const id = a.key + '-' + area;
+        const flip = (to) => attempt(async () => {
+          try {
+            await turn(app.account({ account: a.key }), area, to);
+          } finally {
+            draw();
+            document.getElementById(id)?.focus();
+          }
+        });
+        return h('div', { class: 'switch' + (under ? ' under' : '') },
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', role: 'switch', id, checked: on, 'aria-describedby': why && id + '-why', onchange: (e) => flip(e.target.checked) }), h('span', {}, name)),
+          why && h('p', { class: 'soft', id: id + '-why' }, why),
+          why && button('Noch einmal', null, () => flip(true), { 'aria-label': name + ' noch einmal einschalten' }));
+      }));
+    };
     const boxes = h('div');
     const draw = () => boxes.replaceChildren(...app.accounts().map((a) => {
       const signature = a.kind === 'graph' && h('textarea', { rows: '3', oninput: (e) => attempt(() => model.set('signature.' + a.key, e.target.value.trimEnd())) }, model.setting('signature.' + a.key, ''));
@@ -31,6 +53,14 @@ export function createSettings(app, { remove, wipe }) {
           h('p', {}, h('b', {}, a.name), h('small', {}, a.kind === 'file' ? 'Geöffnete Maildateien' : a.address + (app.linked(a) ? ', verbunden' : ', nicht verbunden'))),
           a.kind === 'graph' && !app.linked(a) && button('Verbinden', null, () => attempt(() => app.reconnect(a)), { 'aria-label': a.name + ' verbinden' }),
           !app.trial && button('Entfernen', null, () => attempt(async () => (await remove(a)) && (draw(), (boxes.querySelector('button') || boxes.closest('dialog').querySelector('button')).focus())), { 'aria-label': a.name + ' entfernen' })),
+        a.kind === 'graph' && areas(a),
+        a.kind === 'graph' && app.linked(a) && h('div', { class: 'inline-actions' },
+          button('Ordner verwalten', 'folder', () => attempt(() => manageFolders(app, a))),
+          app.isOn(a, 'mailbox') && [
+            button('Posteingangsregeln', null, () => attempt(() => manageRules(app, a))),
+            button('Automatische Antworten', null, () => attempt(() => manageReplies(app, a))),
+          ]),
+        app.isOn(a, 'mailbox') && h('small', {}, 'Regeln und Antworten laufen bei Microsoft weiter, auch wenn du hier den Zugriff ausschaltest.'),
         signature && h('label', { class: 'field' }, h('span', {}, 'Signatur'), signature));
     }));
     draw();
@@ -43,6 +73,7 @@ export function createSettings(app, { remove, wipe }) {
         part('Abgleich und Senden',
           choice('Nachrichten laden aus den letzten', 'days', 90, [[30, '30 Tagen'], [90, '90 Tagen'], [365, '365 Tagen']], { hint: 'Ältere bleiben bei Microsoft. Du findest sie über die Suche auf dem Server.', after: () => void app.sync() }),
           choice('Zeit zum Zurückholen nach dem Senden', 'wait', 10, [[0, 'Keine'], [5, '5 s'], [10, '10 s'], [30, '30 s']], { hint: 'So lange muss Briefhafen offen bleiben, damit die Nachricht hinausgeht.' })),
+        app.online().some((a) => app.isOn(a, 'calendar') || app.isOn(a, 'tasks')) && part('Termin- und Aufgabenerinnerungen', app.bells.options()),
         part('Aussehen',
           choice('Farben', 'theme', '', [['', 'Wie das System'], ['light', 'Hell'], ['dark', 'Dunkel']]),
           choice('Zeilen der Liste', 'density', '', [['dense', 'Dicht'], ['', 'Normal'], ['airy', 'Luftig']])),
@@ -57,5 +88,5 @@ export function createSettings(app, { remove, wipe }) {
       ready: (d) => (error = d.querySelector('.dialog-error')),
     });
   }
-  app.register({ settings: { label: 'Einstellungen', icon: 'settings', run: open } });
+  app.register({ settings: { label: 'Einstellungen', area: '*', icon: 'settings', run: open } });
 }

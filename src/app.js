@@ -2,10 +2,13 @@
 import { browserStore, memoryStore } from './core/store.js';
 import { createModel, keyOf, ROLES } from './core/model.js';
 import { createActions } from './core/actions.js';
+import { createChanges, one, shown } from './core/jobs.js';
+import { createReminders, reminders } from './core/remind.js';
 import { createClient } from './mail/graph.js';
 import { createSync } from './mail/sync.js';
 import { createOutbox, due } from './mail/outbox.js';
-import { tokenSource, connected, finish } from './mail/login.js';
+import { AREAS, areasOn, createAreas, isOn, rulesOf, signedIn, switchOff, switchOn, turnedDown, waiting } from './mail/areas.js';
+import { allowed, tokenSource, connected, finish } from './mail/login.js';
 import { probeFetch } from './mail/probe.js';
 import { LIMIT, splitMbox, readMessage } from './mail/files.js';
 import { trialGraph, TRIAL } from './demo.js';
@@ -16,6 +19,13 @@ import { createReader, maySave } from './ui/reader.js';
 import { createCompose } from './ui/compose.js';
 import { createAccounts } from './ui/accounts.js';
 import { createSettings } from './ui/settings.js';
+import { check, editDialog, input, words } from './ui/forms.js';
+import { createCalendarView } from './ui/calendar.js';
+import { registerEvents } from './ui/events.js';
+import { createContactsView } from './ui/contacts.js';
+import { createTasksView } from './ui/tasks.js';
+import { createNotesView } from './ui/notes.js';
+import { createReminderView } from './ui/reminders.js';
 
 const $ = (s) => document.querySelector(s);
 const NAME = 'briefhafen';
@@ -24,8 +34,10 @@ const narrow = matchMedia('(max-width: 699px)');
 const dark = matchMedia('(prefers-color-scheme: dark)');
 
 // ---- the open mailbox ----
-// model, actions, engines, trial and graph belong together and change together, see enter().
-const app = { folderKey: '', narrow, commands: {} };
+// model, actions, changes, remind, engines, trial and graph belong together and change together, see enter().
+// view: what of the areas is on screen, such as { calendar: { from, to } } with days, or { tasks: true }. It is read first and more often.
+// here: the area that is open, 'mail' or one of AREAS.
+const app = { folderKey: '', view: {}, here: 'mail', narrow, commands: {} };
 
 const accounts = () => app.model.all('accounts').sort((a, b) => (a.kind === 'file') - (b.kind === 'file') || a.name.localeCompare(b.name, 'de'));
 const account = (m) => app.model.get('accounts', m.account);
@@ -108,7 +120,10 @@ function talk(message) {
   return list.filter((m) => m.folder === message.folder || !HIDDEN.includes(roleOf(m))).sort((a, b) => b.at - a.at);
 }
 
-const box = (model, more) => ({ model, actions: createActions(model, { wake }), engines: new Map(), trial: false, graph: null, ...more });
+const box = (model, more) => {
+  const changes = createChanges(model, { rules: rulesOf(model), wake });
+  return { model, actions: createActions(model, { wake }), changes, remind: createReminders(model, { changes }), engines: new Map(), trial: false, graph: null, ...more };
+};
 let real = null;
 async function openReal() {
   if (!real) {
@@ -117,10 +132,12 @@ async function openReal() {
       const store = await browserStore(NAME);
       model = createModel(store, { channel: new BroadcastChannel(NAME) });
       await model.load();
-    } catch {
+    } catch (e) {
       model = createModel(memoryStore());
       await model.load();
-      notice('storage', 'Dieser Browser erlaubt hier kein dauerhaftes Speichern. Was du öffnest, ist nach dem Schließen weg.');
+      // Everything is still there, only an old tab stands in the way.
+      if (e?.held) notice('storage', e.message, { label: 'Neu laden', run: () => location.reload() });
+      else notice('storage', 'Dieser Browser erlaubt hier kein dauerhaftes Speichern. Was du öffnest, ist nach dem Schließen weg.');
     }
     watch(model);
     real = box(model);
@@ -138,11 +155,14 @@ async function openTrial() {
 const watch = (model) => model.on(() => (paint(), arm()));
 async function enter(next) {
   await compose.close(false);
-  Object.assign(app, next, { folderKey: '' });
+  Object.assign(app, next, { folderKey: '', view: {}, here: 'mail' });
   talks.version = -1;
   undos.length = 0;
+  spots.clear();
   list.reset();
   reader.show(null);
+  for (const v of views.values()) v.reset();
+  history.replaceState(null, '');
   show('list');
   if (app.trial) notice('trial', 'Probierpostfach: Hier ist alles erfunden, und nichts wird verschickt.', { label: 'Verlassen', run: openReal });
   else quiet('trial');
@@ -152,11 +172,11 @@ async function enter(next) {
   clock();
   arm();
 }
-// What had the focus is gone, a button of the start page or of a message. Keys would lead nowhere, so the list takes it.
+// What had the focus is gone, a button of the start page or of a message. Keys would lead nowhere, so the list takes it, or the view that is open.
 const land = () =>
   requestAnimationFrame(() => {
     // Firefox leaves the focus on a hidden button a little longer.
-    if ((document.activeElement === document.body || !document.activeElement.checkVisibility()) && !$('#work').hidden && !compose.active() && !document.querySelector('dialog')) list.focus();
+    if ((document.activeElement === document.body || !document.activeElement.checkVisibility()) && !$('#work').hidden && !writing() && !document.querySelector('dialog')) place().focus();
   });
 
 // ---- sync ----
@@ -165,9 +185,13 @@ function engine(key) {
   if (!app.engines.has(key)) {
     const { model, trial, graph } = app;
     const a = model.get('accounts', key);
-    const client = createClient(graph ? { fetch: probeFetch(graph), token: async () => 'probe' } : { fetch: fetch.bind(window), token: tokenSource(a) });
+    // Both take turns renewing the same keys, so they share the one that does it.
+    const token = graph ? async () => 'probe' : tokenSource(a);
+    const connect = () => createClient({ fetch: graph ? probeFetch(graph) : fetch.bind(window), token });
+    const client = connect();
     const e = { running: null, error: null };
     const notify = (n) => {
+      if (n.area) return n.text && toast(n.text, null, 12);
       if (n.kind === 'rejected') toast(n.text, null, 10);
       if (n.kind === 'sent') {
         // Only another run finds it among the sent ones.
@@ -180,10 +204,31 @@ function engine(key) {
       }
     };
     const parts = { model, account: a, client, notify };
-    app.engines.set(key, Object.assign(e, { sync: createSync(parts), outbox: createOutbox(parts) }));
+    const areas = createAreas({ ...parts, noteClient: connect(), ...(!trial && { allowed: () => allowed(a), calls: noteCalls(key) }) });
+    app.engines.set(key, Object.assign(e, { sync: createSync(parts), outbox: createOutbox(parts), areas }));
   }
   return app.engines.get(key);
 }
+// Microsoft counts the calls to OneNote for all tabs together. Where nothing can be kept, each tab counts for itself.
+const noteCalls = (key) => {
+  const name = NAME + '.onenote.' + key;
+  let own = [];
+  return {
+    get() {
+      try {
+        return JSON.parse(localStorage.getItem(name)) || [];
+      } catch {
+        return own;
+      }
+    },
+    set(list) {
+      own = list;
+      try {
+        localStorage.setItem(name, JSON.stringify(list));
+      } catch {}
+    },
+  };
+};
 // Somebody waits for this mailbox in another tab. A run here gives way to it as it does to its own page, and goes on after it.
 const calls = new BroadcastChannel(NAME + '.vorrang');
 calls.onmessage = ({ data }) => {
@@ -212,10 +257,23 @@ async function syncOne(key, quick) {
           const a = model.get('accounts', key);
           if (!a) return;
           e.holds = true;
-          const open = app.model === model ? places(folder()).filter((f) => f.account === key).map((f) => f.id) : [];
-          const done = await e.sync.run({ quick: !full, open, rest: () => !e.again, ...(linked(a, graph) ? { outbox: e.outbox.run } : {}) }).finally(() => (e.holds = false));
-          // It gave way to somebody who waits. After that the rest is still to come.
-          if (!done) e.full ||= full;
+          const here = app.model === model;
+          const open = here ? places(folder()).filter((f) => f.account === key).map((f) => f.id) : [];
+          const rest = () => !e.again;
+          let failed = null;
+          try {
+            let done = await e.sync.run({ quick: !full, open, rest, ...(linked(a, graph) ? { outbox: e.outbox.run } : {}) }).catch((error) => ((failed = error), true));
+            // First all of the mail, then what lies beside it. Trouble with the mail alone does not keep the others away, but without net or keys nobody gets further.
+            if (done && !['offline', 'login', 'busy'].includes(failed?.kind) && areasOn(model.get('accounts', key)).length) {
+              if (model.store.kind !== 'memory') await model.load(['jobs', 'calendars', 'lists']);
+              done = await e.areas.run({ quick: !full, view: here ? app.view : {}, rest });
+            }
+            // It gave way to somebody who waits. After that the rest is still to come.
+            if (!done) e.full ||= full;
+          } finally {
+            e.holds = false;
+          }
+          if (failed) throw failed;
         }, trial);
       }
       e.error = null;
@@ -240,9 +298,30 @@ function wake() {
   clearTimeout(waking);
   waking = setTimeout(() => sync(true), 250);
 }
+// ---- calendar, contacts, tasks and notes ----
+// Where the right is there already it is one switch, otherwise Microsoft asks for exactly this one right.
+async function areaOn(key, area) {
+  const { model, trial } = app;
+  const a = model.get('accounts', key);
+  if (!trial && !allowed(a).includes(area)) return mailboxes.connect(a, area);
+  await switchOn(model, key, area);
+  return syncOne(key, true);
+}
+// Resolves once nothing of it is left in this browser. How many changes get lost with it, app.waiting() says beforehand.
+async function areaOff(key, area) {
+  const { model, trial } = app;
+  const e = engine(key);
+  // A run in this tab or in another one hands over and goes on afterwards.
+  if (trial) await e.running;
+  else calls.postMessage(key), (e.again ||= !!e.holds);
+  await alone(key, () => switchOff(model, key, area), trial);
+}
+const ringing = () => reminders(app.model, { on: (key, area) => isOn(app.model.get('accounts', key), area) });
 // ---- mail on its way out ----
 const waitingToGo = (d) => ['waiting', 'running'].includes(d.state) && !!account(d);
 const underway = () => !app.trial && !!app.model && app.model.all('drafts').some((d) => waitingToGo(d) && linked(account(d)));
+// Invitations and cancellations are mail as well, only Microsoft writes it.
+const inviting = () => !app.trial && !!app.model && app.model.all('jobs').some((j) => waitingToGo(j) && j.letters?.people.length && linked(account(j)));
 function deliver(key) {
   engine(key).promised = true;
   return syncOne(key, true);
@@ -260,17 +339,18 @@ function arm() {
     // The clock of the machine may have been moved meanwhile.
     if (due(next)) rung.add(sign(next)), deliver(next.account);
     arm();
-  }, left(next) + 10);
+  }, Math.min(2147483000, left(next) + 10));
 }
 function queued(d, wait) {
+  if (d.scheduled) return toast('Versand geplant für ' + new Date(d.sendAt).toLocaleString('de-DE') + '. Briefhafen muss geöffnet und verbunden sein.', { label: 'Zurückholen', run: () => attempt(() => compose.resume(d.key)) }, 12);
   if (!linked(account(d))) return toast('Liegt im Postausgang, bis das Postfach verbunden ist.', { label: 'Verbinden', run: () => attempt(() => app.reconnect(account(d))) }, 12);
   if (wait) return toast(`Wird in ${wait} Sekunden gesendet.`, { label: 'Zurückholen', run: () => attempt(() => compose.resume(d.key)) }, wait);
   toast('Wird gesendet.', null, 10);
 }
 // Closing would lose something. A browser without storage loses every draft, also those that are not open.
-const unsafe = () => compose.unsafe() || (real?.model.store.kind === 'memory' && real.model.all('drafts').length > 0);
+const unsafe = () => compose.unsafe() || (real?.model.store.kind === 'memory' && real.model.all('drafts').length + real.model.all('jobs').length > 0);
 addEventListener('beforeunload', (e) => {
-  if (!app.leaving && (unsafe() || underway())) e.preventDefault();
+  if (!app.leaving && (unsafe() || underway() || inviting())) e.preventDefault();
 });
 // Coming back from Microsoft with the back button may wake this page as it was.
 addEventListener('pageshow', () => (app.leaving = false));
@@ -364,7 +444,9 @@ $('#files').addEventListener('change', (e) => {
 });
 
 // ---- changes and the way back ----
+// Each area takes back its own steps, what happened to a mail is not undone out of sight.
 const undos = [];
+const latest = () => undos.findLast((s) => s.area === app.here);
 const many = (n, text) => (typeof text === 'function' ? text(n) : n === 1 ? text : n + ' Nachrichten ' + text[0].toLowerCase() + text.slice(1));
 async function adopt(messages) {
   const put = messages.filter((m) => !m.local && !app.model.get('messages', m.key));
@@ -387,12 +469,12 @@ async function act(t, run, text, leaves = false) {
   if (leaves) list.settle(t, next);
 }
 function remember(text, run) {
-  const step = { text, run };
+  const step = { text, run, area: app.here };
   undos.push(step);
   if (undos.length > 100) undos.shift();
   toast(text, { label: 'Rückgängig', run: () => attempt(() => undo(step)) });
 }
-async function undo(step = undos.at(-1)) {
+async function undo(step = latest()) {
   const at = undos.indexOf(step);
   if (at < 0) return;
   undos.splice(at, 1);
@@ -453,8 +535,9 @@ const folderIcon = (f) => ({ inbox: 'inbox', drafts: 'pen-line', sentitems: 'sen
 
 // ---- commands ----
 // Bars, menus, keys, the overview and the ways on the start page all come from this one table.
-// compose.js, accounts.js and settings.js add theirs with register(). A command that is missing here is shown nowhere.
-// A target t is { message, messages, rows }: the message in front, everything meant, and the rows of the list it came from.
+// compose.js, accounts.js, settings.js and the areas add theirs with register(). A command that is missing here is shown nowhere.
+// area says where its key counts: in the mail, unless it names another one or '*' for everywhere.
+// A target t is { message, messages, rows }: the message in front, everything meant, and the rows of the list it came from. In the other areas target() of the view adds what is meant there.
 const register = (more) => Object.assign(app.commands, more);
 const describe = (id, t) => {
   const c = app.commands[id];
@@ -502,6 +585,36 @@ register({
       if (f) await moveTo(t, f);
     },
   },
+  categories: {
+    label: 'Kategorien', icon: 'tag', when: stored,
+    run: async (t) => {
+      const { messages } = t;
+      const labels = [...new Set(messages.flatMap((m) => m.categories || []))].sort();
+      const remove = new Set();
+      const add = new Set();
+      const extra = input();
+      const choices = labels.map((name) => {
+        const every = messages.every((m) => m.categories?.includes(name));
+        const box = check(name, every);
+        const control = box.querySelector('input');
+        control.indeterminate = !every;
+        control.onchange = () => {
+          remove.delete(name);
+          add.delete(name);
+          (control.checked ? add : remove).add(name);
+        };
+        return box;
+      });
+      await editDialog({
+        title: 'Kategorien', focus: extra,
+        body: [messages.length > 1 && 'Ein Strich bedeutet, dass nur ein Teil der Auswahl diese Kategorie trägt. Unveränderte Häkchen bleiben, wie sie sind.', choices,
+          h('label', { class: 'field' }, 'Hinzufügen', extra, h('small', {}, 'Mit Komma trennen. Mit kategorie: im Suchfeld wiederfinden.'))],
+        run: () => act(t, (list) => app.actions.patch(list, (m) => ({
+          categories: [...new Set([...(m.categories || []).filter((c) => !remove.has(c)), ...add, ...words(extra.value)])],
+        })), 'Kategorien geändert'),
+      });
+    },
+  },
   flag: {
     label: (t) => (flagged(t) ? 'Kennzeichen entfernen' : 'Kennzeichnen'),
     icon: 'flag',
@@ -532,11 +645,11 @@ register({
     },
   },
   search: { label: 'Suchen', icon: 'search', key: '/', run: () => list.search() },
-  refresh: { label: 'Jetzt abgleichen', icon: 'refresh-cw', when: () => online().length > 0, run: () => sync() },
-  undo: { label: 'Rückgängig', icon: 'undo-2', when: () => undos.length > 0, run: () => undo() },
-  openTrial: { label: 'Probierpostfach öffnen', hint: 'Erfundene Nachrichten zum Ausprobieren. Nichts wird verschickt, deine eigenen Daten bleiben unberührt.', icon: 'mail-open', when: () => !app.trial, run: openTrial },
-  openFiles: { label: 'Maildateien öffnen', hint: 'EML oder mbox, zum Beispiel aus einem alten Archiv. Hineinziehen geht auch.', icon: 'file-text', run: () => $('#files').click() },
-  help: { label: 'Tasten und Lizenzen', icon: 'keyboard', key: '?', run: help },
+  refresh: { label: 'Jetzt abgleichen', area: '*', icon: 'refresh-cw', when: () => online().length > 0, run: () => sync() },
+  undo: { label: 'Rückgängig', area: '*', icon: 'undo-2', when: () => !!latest(), run: () => undo() },
+  openTrial: { label: 'Probierpostfach öffnen', area: '*', hint: 'Erfundene Nachrichten zum Ausprobieren. Nichts wird verschickt, deine eigenen Daten bleiben unberührt.', icon: 'mail-open', when: () => !app.trial, run: openTrial },
+  openFiles: { label: 'Maildateien öffnen', area: '*', hint: 'EML oder mbox, zum Beispiel aus einem alten Archiv. Hineinziehen geht auch.', icon: 'file-text', run: () => $('#files').click() },
+  help: { label: 'Tasten und Lizenzen', area: '*', icon: 'keyboard', key: '?', run: help },
 });
 async function moveTo(t, f) {
   if (!stored(t)) throw Error('Was noch nicht gesendet ist, lässt sich nicht verschieben.');
@@ -558,12 +671,16 @@ function run(id, t = target()) {
   attempt(() => c.run(t));
 }
 // What the person means right now: the marked rows, otherwise what is open on the right.
+const NOTHING = { rows: [], messages: [], heads: [], message: null };
 function target() {
+  if (app.here !== 'mail') return { ...NOTHING, ...place().target?.() };
   const rows = list.marked() || reader.rows();
   const messages = rows.flatMap((r) => r.list);
   return { rows, messages, heads: rows.map((r) => r.message), message: rows.length === 1 ? rows[0].message : null };
 }
-const hint = (c) => c.label + (c.key ? ' (' + (c.key === 'Delete' ? 'Entf' : c.key.toUpperCase()) + ')' : '');
+const keyName = (key) => ({ Delete: 'Entf', PageUp: 'Bild auf', PageDown: 'Bild ab' })[key] || key.toUpperCase();
+const counts = (c) => ['*', app.here].includes(c.area || 'mail');
+const hint = (c) => c.label + (c.key ? ' (' + keyName(c.key) + ')' : '');
 // Fills a bar with those of the ids that exist. Unchanged bars stay as they are, so the focus does too.
 function bar(element, ids, t, make = (c, go) => iconButton(c.label, c.icon, go, { title: hint(c) })) {
   const shown = ids.map((id) => describe(id, t)).filter(Boolean);
@@ -586,11 +703,11 @@ const entries = (ids, t) =>
     .map((id) => {
       if (id === '-') return '-';
       const c = describe(id, t);
-      return c && !c.off && { label: c.label, icon: c.icon, key: c.key && (c.key === 'Delete' ? 'Entf' : c.key.toUpperCase()), run: () => run(id, t) };
+      return c && !c.off && { label: c.label, icon: c.icon, key: c.key && keyName(c.key), run: () => run(id, t) };
     })
     .filter(Boolean)
     .filter((e, i, l) => e !== '-' || (i > 0 && i < l.length - 1 && l[i - 1] !== '-'));
-const MESSAGE_MENU = ['edit', 'resend', 'reply', 'replyAll', 'forward', '-', 'unread', 'flag', '-', 'archive', 'move', 'junk', 'delete', '-', 'print', 'source', 'saveEml'];
+const MESSAGE_MENU = ['edit', 'resend', 'reply', 'replyAll', 'forward', '-', 'mailEvent', 'mailContact', 'mailTask', 'mailNote', '-', 'unread', 'flag', 'categories', '-', 'archive', 'move', 'junk', 'delete', '-', 'print', 'source', 'saveEml'];
 
 async function saveEml(m) {
   const name = (m.subject || 'Nachricht').slice(0, 100) + '.eml';
@@ -609,64 +726,140 @@ async function showSource(m) {
 function help() {
   const line = (key, text) => [h('dt', {}, [].concat(key).map((k) => h('kbd', {}, k))), h('dd', {}, text)];
   const mod = /Mac|iP/.test(navigator.platform) ? '⌘' : 'Strg';
-  const t = { messages: [], rows: [], message: null };
+  const mail = app.here === 'mail';
+  const areas = inUse();
   dialog({
-    title: 'Tasten',
+    title: mail ? 'Tasten' : 'Tasten im Bereich ' + AREAS[app.here].name,
     body: [
       h('dl', { class: 'keys' },
-        line(['↑', '↓'], 'Durch die Liste gehen, mit Umschalt markieren'),
-        line(['Pos1', 'Ende'], 'Anfang und Ende der Liste'),
-        line('Eingabe', 'Nachricht öffnen'),
-        line('Leertaste', 'In der Nachricht blättern, mit Umschalt zurück'),
-        line('Escape', 'Aus der Nachricht zurück in die Liste'),
-        Object.keys(app.commands).map((id) => describe(id, t)).filter((c) => c.key).map((c) => line(c.key === 'Delete' ? 'Entf' : c.key.toUpperCase(), c.id === 'unread' ? 'Gelesen oder ungelesen' : c.label)),
-        line([mod, 'Eingabe'], 'Nachricht senden'),
-        line([mod, 'A'], 'Alles in der Liste markieren'),
+        (mail
+          ? [
+              [['↑', '↓'], 'Durch die Liste gehen, mit Umschalt markieren'],
+              [['Pos1', 'Ende'], 'Anfang und Ende der Liste'],
+              ['Eingabe', 'Nachricht öffnen'],
+              ['Leertaste', 'In der Nachricht blättern, mit Umschalt zurück'],
+              ['Escape', 'Aus der Nachricht zurück in die Liste'],
+            ]
+          : place().keys).map((l) => line(...l)),
+        Object.keys(app.commands).filter((id) => app.commands[id].key && counts(app.commands[id])).map((id) => describe(id, NOTHING)).map((c) => line(keyName(c.key), c.id === 'unread' ? 'Gelesen oder ungelesen' : c.label)),
+        mail && [line([mod, 'Eingabe'], 'Nachricht senden'), line([mod, 'A'], 'Alles in der Liste markieren')],
         line([mod, 'Z'], 'Letzten Schritt zurücknehmen'),
-        line([mod, 'P'], 'Nachricht drucken')),
+        mail && line([mod, 'P'], 'Nachricht drucken'),
+        areas.length > 1 && areas.map((a) => line(String(RAIL.indexOf(a) + 1), 'Bereich ' + titleOf(a)))),
       h('details', {}, h('summary', {}, 'Lizenzen der eingebauten Bausteine'), h('pre', { class: 'source', tabindex: '0', 'aria-label': 'Lizenztexte' }, $('#licences').textContent.replace(/&lt;/g, '<').replace(/&amp;/g, '&'))),
     ],
     buttons: [{ label: 'Schließen', main: true }],
   });
 }
 
+// ---- areas ----
+// The mail is always there. The others hand in a view and stand in the rail beside it as soon as a mailbox has them switched on.
+// A view: { icon, element, side, create, keys, render(), focus(), reset(), key(event), escape(), target(), leave() }
+//   element is the main part, side the middle of the left column. Of its panes 'list' is the main one and 'reader' what was opened from it.
+//   create: the command of the big button in the left column. keys: [key, text] for the overview. key() and escape() say whether they did something.
+const RAIL = ['mail', 'calendar', 'contacts', 'tasks', 'notes'];
+const views = new Map();
+const spots = new Map(); // how an area was left: its pane, its focus and how far everything was scrolled
+const place = () => views.get(app.here) || list;
+const titleOf = (area) => (area === 'mail' ? 'Post' : AREAS[area].name);
+const writing = () => app.here === 'mail' && compose.active();
+function addArea(name, view) {
+  views.set(name, view);
+  $('#work').append(view.element);
+  $('#folders .side-foot').before(view.side);
+}
+// The areas a mailbox can switch on. What has no view yet is not offered.
+const offered = (a) => Object.keys(AREAS).filter((k) => k === 'mailbox' || (views.has(AREAS[k].under || k) && (!AREAS[k].under || isOn(a, AREAS[k].under))));
+// The one that is open stays, even when it has just been switched off. It says so itself.
+app.create = () => place().create;
+const inUse = () => RAIL.filter((k) => k === 'mail' || (views.has(k) && (app.trial || k === app.here || online().some((a) => isOn(a, k)))));
+let held = null; // what had the focus last in this area, the rail does not count
+$('#work').addEventListener('focusin', (e) => (held = e.target));
+function move(area, to) {
+  if (app.here === 'mail') attempt(() => compose.save());
+  else place().leave?.();
+  spots.set(app.here, { pane: pane() === 'folders' ? 'list' : pane(), held, rolled: [...document.querySelectorAll('#work :is(.scroller, .sheet, .tree)')].filter((e) => e.scrollTop || e.scrollLeft).map((e) => [e, e.scrollLeft, e.scrollTop]) });
+  app.here = area;
+  const spot = spots.get(area);
+  show(to === 'compose' && !compose.active() ? 'list' : to);
+  draw();
+  // What is not on screen forgets in some browsers how far it was scrolled.
+  for (const [e, x, y] of spot?.rolled || []) e.scrollTo(x, y);
+  held = null;
+  if (!narrow.matches && spot?.held?.isConnected && spot.held.checkVisibility()) spot.held.focus({ preventScroll: true });
+  else place().focus();
+}
+function openArea(area) {
+  if (area === app.here || !inUse().includes(area)) return;
+  const to = spots.get(area)?.pane || 'list';
+  history[pane() === 'folders' ? 'replaceState' : 'pushState']({ area, pane: to }, '');
+  move(area, to);
+}
+const rail = $('#areas');
+function drawRail() {
+  const areas = $('#work').hidden ? [] : inUse();
+  rail.hidden = areas.length < 2;
+  if (rail.dataset.areas !== areas.join()) {
+    rail.dataset.areas = areas.join();
+    rail.replaceChildren(...areas.map((k) => h('button', { type: 'button', class: 'area', title: `${titleOf(k)} (${RAIL.indexOf(k) + 1})`, dataset: { area: k }, onclick: () => openArea(k) }, icon(k === 'mail' ? 'mail' : views.get(k).icon), h('span', {}, titleOf(k)))));
+  }
+  for (const b of rail.children) b.dataset.area === app.here ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  for (const id of ['#list', '#split-list', '#reader', '#compose']) $(id).hidden = app.here !== 'mail';
+  for (const [k, v] of views) v.element.hidden = v.side.hidden = k !== app.here;
+  document.body.dataset.area = app.here;
+}
+
 // ---- panes ----
-// Below 700 pixels one pane fills the screen. The browser's own back button walks through them.
+// Below 700 pixels one pane fills the screen. The browser's own back button walks through them, and through the areas.
 const slim = matchMedia('(max-width: 999px)');
 let left = ''; // the folder that was open when the side with the folders came in
-function show(pane) {
-  document.body.dataset.pane = pane;
-  const side = pane === 'folders';
+const pane = () => document.body.dataset.pane;
+function show(to) {
+  document.body.dataset.pane = to;
+  const side = to === 'folders';
   // What lies behind it cannot be seen, so the keyboard must not get there either.
-  for (const id of ['#list', '#reader', '#compose']) $(id).inert = side;
+  for (const e of [rail, ...$('#work').children]) if (e.id !== 'folders' && e.tagName !== 'H1') e.inert = side;
   if (!side) return;
   left = app.folderKey;
-  $('#folders [aria-current]')?.focus();
+  (app.here === 'mail' ? $('#folders [aria-current]') : place().side.querySelector('button, input'))?.focus();
 }
-slim.addEventListener('change', () => slim.matches || document.body.dataset.pane !== 'folders' || back());
-function go(pane) {
-  if (document.body.dataset.pane === pane) return;
+slim.addEventListener('change', () => slim.matches || pane() !== 'folders' || back());
+// inside: the step before it in the history is where it was opened from.
+function go(to) {
+  if (pane() === to) return;
   // The side with the folders closes for good when something else is opened from it.
-  history[document.body.dataset.pane === 'folders' ? 'replaceState' : 'pushState']({ pane }, '');
-  show(pane);
+  history[pane() === 'folders' ? 'replaceState' : 'pushState']({ area: app.here, pane: to, inside: true }, '');
+  show(to);
 }
-const back = () => document.body.dataset.pane !== 'list' && history.back();
+function back() {
+  if (pane() === 'list') return;
+  if (history.state?.inside) return history.back();
+  history.replaceState({ area: app.here, pane: 'list' }, '');
+  arrive('list');
+}
 addEventListener('popstate', (e) => {
-  const was = document.body.dataset.pane;
-  const to = e.state?.pane || 'list';
+  const { area = 'mail', pane: to = 'list' } = e.state || {};
+  if (area === app.here) arrive(to);
+  else if (inUse().includes(area)) move(area, to);
+  // Switched off meanwhile.
+  else if (app.here !== 'mail') move('mail', 'list');
+});
+function arrive(to) {
+  const was = pane();
   // A letter that is closed does not come back through the history.
   show(to === 'compose' && !compose.active() ? 'list' : to);
   if (was === 'compose' && to !== 'folders') attempt(() => compose.close());
   // Closed without choosing, it goes back to where it was opened.
-  if (was === 'folders' && to === 'list' && left === app.folderKey) $('.open-side').focus();
-  else if (was !== 'list') list.focus();
+  if (was === 'folders' && to === 'list' && left === app.folderKey) [...document.querySelectorAll('.open-side')].find((b) => b.checkVisibility())?.focus();
+  else if (was !== 'list') place().focus();
   paint();
-});
+}
 function openFolder(key) {
+  openArea('mail');
   app.folderKey = key;
   list.reset();
   if (!narrow.matches) reader.show(null);
-  if (document.body.dataset.pane !== 'compose') back();
+  if (pane() !== 'compose') back();
   paint();
   for (const f of places(folder())) if (account(f)?.kind === 'graph') syncOne(f.account, true);
 }
@@ -698,36 +891,65 @@ function onKey(e) {
   const at = e.target.closest ? e.target : document.body;
   if (at.closest('input:not([type=checkbox]),textarea,select,[contenteditable=""],[contenteditable=true]')) return;
   // While a letter is open, keys only reach the list and the folders from within them.
-  if (compose.active() && !at.closest('#list,#folders')) return;
+  if (writing() && !at.closest('#list,#folders')) return;
+  const view = views.get(app.here);
   const take = (work) => (e.preventDefault(), work());
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
     const key = e.key.toLowerCase();
-    if (key === 'z' && undos.length) take(() => run('undo'));
+    if (key === 'z' && latest()) take(() => run('undo'));
     if (key === 'p' && target().message) take(() => run('print'));
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   // Out of the message back into the list, also where both stand side by side.
-  if (e.key === 'Escape') return take(() => (list.marked() ? list.unmark() : document.body.dataset.pane === 'list' ? list.focus() : back()));
+  if (e.key === 'Escape') return take(() => (view ? view.escape?.() || back() : list.marked() ? list.unmark() : pane() === 'list' ? list.focus() : back()));
   const pressable = at.closest('button,a,summary,[role=separator]');
-  if (e.key === ' ' && !pressable) return take(() => reader.page(e.shiftKey ? -1 : 1));
-  if (/^(Arrow(Up|Down)|Home|End|Enter)$/.test(e.key) && at === document.body) return list.key(e);
+  if (view) {
+    if (view.key?.(e, at)) return e.preventDefault();
+  } else {
+    if (e.key === ' ' && !pressable) return take(() => reader.page(e.shiftKey ? -1 : 1));
+    if (/^(Arrow(Up|Down)|Home|End|Enter)$/.test(e.key) && at === document.body) return list.key(e);
+  }
   if (e.key.length === 1 && !app.model.setting('keys', true)) return;
   const key = e.key === 'Backspace' ? 'delete' : e.key.toLowerCase();
-  const id = Object.keys(app.commands).find((id) => app.commands[id].key?.toLowerCase() === key);
+  const area = /^[1-5]$/.test(key) && RAIL[key - 1];
+  if (area && !rail.hidden && inUse().includes(area)) return take(() => openArea(area));
+  const id = Object.keys(app.commands).find((id) => app.commands[id].key?.toLowerCase() === key && counts(app.commands[id]));
   if (id && !e.repeat) take(() => run(id));
+  // WebKit may go back a page with it. That would lead from the calendar into the mail, where the next press deletes something.
+  else if (e.key === 'Backspace') e.preventDefault();
 }
 document.addEventListener('keydown', onKey);
 
 // ---- drawing ----
-Object.assign(app, { unsafe, accounts, account, folder, places, count, message, roleOf, nameOf, folderIcon, own: addresses, scope, talk, body, engine, linked, alone, calls, online, sync, syncOne, openFolder, openMessage, moveTo, adopt, unsaved, remember, queued, target, run, register, bar, entries, describe, attempt, go, back, onKey, notice, ALL, HIDDEN, MESSAGE_MENU });
+Object.assign(app, { AREAS, area: addArea, openArea, offered, areaOn, areaOff, isOn, waiting: (key, area) => waiting(app.model, key, area), shown: (area) => shown(app.model, area), one: (area, key) => one(app.model, area, key), reminders: ringing, unsafe, accounts, account, folder, places, count, message, roleOf, nameOf, folderIcon, own: addresses, scope, talk, body, engine, linked, alone, calls, online, sync, syncOne, openFolder, openMessage, moveTo, adopt, unsaved, remember, queued, target, run, register, bar, entries, describe, attempt, go, back, onKey, notice, ALL, HIDDEN, MESSAGE_MENU });
 const compose = (app.compose = createCompose(app, $('#compose')));
 const mailboxes = createAccounts(app);
+app.bells = createReminderView(app);
 app.reconnect = mailboxes.connect;
+app.turn = mailboxes.turn;
 createSettings(app, mailboxes);
 const folders = createFolders(app, $('#folders'));
 const list = (app.list = createList(app, $('#list')));
 const reader = (app.reader = createReader(app, $('#reader')));
+addArea('calendar', createCalendarView(app));
+registerEvents(app);
+addArea('contacts', createContactsView(app));
+addArea('tasks', createTasksView(app));
+addArea('notes', createNotesView(app));
+app.showMail = async (m) => {
+  await compose.close(false, true);
+  openFolder(keyOf(m.account, m.folder));
+  if (pane() === 'compose') show('list');
+  list.render();
+  list.pick(m.key);
+  if (narrow.matches) go('reader');
+  reader.focus();
+};
+app.showItem = (area, key) => {
+  openArea(area);
+  if (app.here === area) place().showItem(key);
+};
 
 app.dark = () => (app.model.setting('theme', '') || (dark.matches ? 'dark' : 'light')) === 'dark';
 let asked = 0;
@@ -752,6 +974,10 @@ function draw() {
   const none = !accounts().length;
   $('#start').hidden = !none;
   $('#work').hidden = none;
+  // The last mailbox with areas is gone, taken out in another tab as well. Files have only the mail.
+  if (!online().length && app.here !== 'mail') app.here = 'mail', show('list');
+  drawRail();
+  const alert = app.bells.render();
   if (none) {
     document.title = 'Briefhafen';
     return bar($('#ways'), ['openTrial', 'connect', 'openFiles'], { messages: [], rows: [] }, (c, go) =>
@@ -760,9 +986,11 @@ function draw() {
   if (!folder()) app.folderKey = firstFolder();
   const f = folder();
   const n = f && !HIDDEN.includes(f.role) ? count(f).unread : 0;
-  document.title = (n ? '(' + n + ') ' : '') + (f ? nameOf(f) + ', ' : '') + 'Briefhafen';
+  const name = app.here !== 'mail' ? AREAS[app.here].name : f && nameOf(f);
+  document.title = alert + (n ? '(' + n + ') ' : '') + (name ? name + ', ' : '') + 'Briefhafen';
   widths();
   folders.render();
+  if (app.here !== 'mail') return place().render();
   list.render();
   reader.render();
 }
@@ -787,7 +1015,7 @@ function widths() {
 }
 for (const [name, [low]] of Object.entries(WIDTH)) {
   const s = $('#split-' + name);
-  for (const [k, v] of Object.entries({ role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': name === 'list' ? 'Breite der Liste' : 'Breite der Ordnerspalte', 'aria-valuemin': low })) s.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': name === 'list' ? 'Breite der Liste' : 'Breite der linken Spalte', 'aria-valuemin': low })) s.setAttribute(k, v);
   const now = () => Number(s.getAttribute('aria-valuenow'));
   const keep = () => {
     const value = { ...app.model.setting('widths', {}), [name]: now() };
@@ -820,6 +1048,7 @@ for (const [name, [low]] of Object.entries(WIDTH)) {
 }
 
 if (TEST) window.briefhafen = { app, trialGraph };
+const refused = (key, area, why) => notice('login', `${AREAS[area].name} bleibt ausgeschaltet, die Post läuft weiter. ${why}`, { label: 'Noch einmal', run: () => (quiet('login'), areaOn(key, area)) });
 async function begin() {
   // Takes the answer of a Microsoft sign-in out of the address before anything else runs. Waiting for it comes later.
   const answer = finish().then((account) => ({ account }), (error) => ({ error }));
@@ -830,12 +1059,27 @@ async function begin() {
   await compose.reopen(model);
   const { account: a, error } = await answer;
   if (a) {
-    await model.commit({ accounts: { put: [{ ...model.get('accounts', a.key), ...a }] } });
+    await signedIn(model, a);
     engines.delete(a.key);
     if (app.model === model) syncOne(a.key);
     land();
+    const { area } = a;
+    if (area && isOn(model.get('accounts', a.key), area)) toast(`${AREAS[area].name} ist eingeschaltet.`, inUse().includes(area) ? { label: 'Öffnen', run: () => openArea(area) } : null, 12);
+    else if (area) refused(a.key, area, model.get('accounts', a.key).areas[area].why);
   }
-  if (error) notice('login', error.message, { label: 'Noch einmal', run: () => (quiet('login'), run('connect')) });
+  const known = error?.account?.key && model.get('accounts', error.account.key);
+  if (known && error.area) {
+    await turnedDown(model, { account: known.key, area: error.area, message: error.message });
+    refused(known.key, error.area, error.message);
+  } else if (known && error.extra) {
+    // What is on would only be refused again and again, so it goes off with the reason beside it.
+    const mailOnly = async () => {
+      quiet('login');
+      for (const area of areasOn(known)) await turnedDown(model, { account: known.key, area, message: error.message });
+      return mailboxes.connect(model.get('accounts', known.key));
+    };
+    notice('login', error.message, { label: 'Nur die Post verbinden', run: mailOnly });
+  } else if (error) notice('login', error.message, { label: 'Noch einmal', run: () => (quiet('login'), run('connect')) });
   const stuck = model.all('drafts').filter((d) => ['waiting', 'running', 'unsure'].includes(d.state) && model.get('accounts', d.account) && !connected(model.get('accounts', d.account))).sort((x, y) => (x.state === 'waiting') - (y.state === 'waiting'))[0];
   if (stuck && !error) notice('login', stuck.state === 'waiting' ? 'Im Postausgang wartet Post. Sie geht hinaus, sobald das Postfach verbunden ist.' : 'Der Versand einer Nachricht wurde unterbrochen. Verbinde das Postfach, dann klärt Briefhafen, ob sie hinausging.', { label: 'Verbinden', run: () => app.reconnect(model.get('accounts', stuck.account)) });
 }

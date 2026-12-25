@@ -28,6 +28,9 @@ test('Suche mit Feldern', () => {
   for (const q of no) assert.ok(!matcher(q)(x), q);
 });
 test('Ein Suchwort ohne Wert filtert noch nicht', () => {
+  assert.ok(matcher('kategorie:')(m({})));
+  assert.ok(matcher('kategorie:"rote liste"')(m({ categories: ['Rote Liste'] })));
+  assert.ok(!matcher('kategorie:Rot')(m({ subject: 'Rot' })));
   for (const q of ['von:', 'pier vor:', 'hat: pier']) assert.ok(matcher(q)(m({ subject: 'Pier' })), q);
 });
 test('Der Server bekommt nur Wörter, den Rest prüft Briefhafen', () => {
@@ -52,4 +55,11 @@ test('Wer bekommt die Antwort', () => {
   const sent = m({ from: p('mira@hafen.example'), to: [p('ida@hafen.example')] });
   assert.equal(answerTo(sent, {}, own, false).to[0].address, 'ida@hafen.example');
   assert.deepEqual([prefixed('AW', 'Re: x'), prefixed('AW', 'x'), prefixed('WG', 'AW: x')], ['Re: x', 'AW: x', 'WG: AW: x']);
+});
+
+test('Gespeicherte Kontakte stehen vor Post, ohne doppelte Adressen und auch über Firmennamen', () => {
+  const contacts = [{ name: 'Ole Hansen', firm: 'Kai', emails: [p('ole@kai.example')] }];
+  const mail = [m({ from: p('ole@kai.example', 'Ole Alt') }), m({ from: p('olena@post.example', 'Olena') })];
+  assert.deepEqual(suggestions(mail, 'ole', { contacts }).map((x) => x.name), ['Ole Hansen', 'Olena']);
+  assert.equal(suggestions([], 'kai', { contacts })[0].address, 'ole@kai.example');
 });

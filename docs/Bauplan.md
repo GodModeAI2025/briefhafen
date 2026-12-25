@@ -1,4 +1,4 @@
-# Bauplan für Briefhafen 0.1
+# Bauplan für Briefhafen 0.2
 
 Der Unterbau in `src/core` und `src/mail` steht und ist getestet. Dieser Plan beschreibt die Oberfläche und den Bau zur einen Datei. Wo er falsch oder unklug ist, gilt die kleinste sinnvolle Abweichung, und sie wird hier eingetragen.
 
@@ -6,7 +6,7 @@ Der Unterbau in `src/core` und `src/mail` steht und ist getestet. Dieser Plan be
 
 Ein Mailprogramm in einer HTML-Datei, für Leute mit einem Postfach bei Microsoft 365 oder Outlook.com. Wer erst einmal schauen will, öffnet ein Probierpostfach oder eigene Maildateien. Kein Server von uns, keine Installation, keine Mitleser.
 
-## Was 0.1 kann
+## Ausgangspunkt der Version 0.1
 
 1. **Ankommen.** Ohne Konto erscheint eine Startseite mit drei Wegen: Probierpostfach, Microsoft-Konto verbinden, Maildateien öffnen (EML, mbox, auch durch Hineinziehen). Ein Satz sagt, was diese Seite nicht kann (IMAP, POP3, SMTP) und warum.
 2. **Lesen.** Ordner links, Liste in der Mitte, Nachricht rechts. Gespräche zusammengefasst, Gruppen nach Tag, Zahl der Ungelesenen nach den Regeln in `model.count`. Entwürfe, Postausgang und Junk zeigen alle Nachrichten, Gesendet und Gelöscht keine Zahl.
@@ -159,6 +159,96 @@ Aus der Schlussprüfung (sieben Befunde, einer davon der verschwundene Anhang):
 
 Nur am nachgestellten Postfach gesehen und vor dem ersten echten Konto zu messen: ob `changeKey` sich auch beim Lesen oder Kennzeichnen ändert (dann entstünde ein zweiter Entwurf ohne Not, verloren ginge nichts), ob er sich nach einer eigenen Änderung noch einmal von selbst ändert, ob der Text einer Nachricht beim Anhängen einer Datei Zeichen für Zeichen gleich bleibt (sonst hielte jede Mail mit Anhang an), ob die Schlüssel der Anhänge gleich bleiben, auch auf dem Weg in den Papierkorb und zurück, ob ihre Namen nach dem Hochladen unverändert sind (sonst hielte auch das jede Mail mit Anhang an), ob der Text in der Antwort auf eine Änderung derselbe ist wie beim nächsten Lesen, wie weit der Text der gesendeten Nachricht von dem des Entwurfs abweicht (`gist()` übergeht nur Auszeichnung, Leerraum und die Namen zu den Adressen, bei jeder anderen Abweichung hielte eine Mail an, deren Antwort auf „Senden“ verloren ging, obwohl sie hinaus ist), was Microsoft aus Text vor `<html>` macht, wie lange `/send` nacharbeitet und ob die gesendete Nachricht danach gleich unter ihrer alten Kennung zu finden ist. Geht die Antwort auf das Anlegen eines Entwurfs verloren, bleibt im Postfach ein leerer Entwurf liegen. Ihn wiederzufinden, brauchte ein eigenes Kennzeichen, und wie sich das bei Microsoft verhält, ist ebenfalls nicht gemessen.
 
+## Unterbau für 0.2: Kalender, Kontakte, Erinnerungen, Notizen
+
+Alle vier Bereiche haben eine Oberfläche und verwenden denselben Abgleich. Alle vier Bereiche und OneNote sind je Postfach einzeln schaltbar und anfangs aus. Wer sie nicht einschaltet, merkt nur eins: Nach einer nicht freigegebenen Anmeldung (AADSTS65004) steht jetzt dabei, dass die IT vielleicht noch antwortet.
+
+| Datei | Inhalt |
+| --- | --- |
+| `src/core/times.js`, `src/core/zones.js` | Tage, Uhrzeiten, Zonen, Serien. Die Tabelle der Zonennamen kommt aus Unicode CLDR |
+| `src/core/jobs.js` | wartende Änderungen, und der Blick darauf: Geladenes und Wartendes zusammen |
+| `src/core/remind.js` | was wann erinnert, und welcher Tab klingelt |
+| `src/mail/areas.js` | an und aus, Rechte, Reihenfolge, Fehler je Bereich |
+| `src/mail/queue.js` | bringt die Änderungen hinaus, für alle vier gleich |
+| `src/mail/calendar.js`, `contacts.js`, `tasks.js`, `notes.js`, `onenote.js` | je ein Bereich |
+| `src/mail/read.js`, `src/mail/text.js` | was sie gemeinsam haben |
+| `src/mail/probe-areas.js` | die zweite Hälfte des nachgestellten Postfachs |
+| `src/demo-areas.js` | was im Probierpostfach steht |
+
+**Tabellen und Aufträge.** Die Tabellen der Bereiche enthalten nur, was Microsoft zuletzt gesagt hat. Was jemand hier ändert, steht als Auftrag in `jobs`, und `shown()` legt beides beim Lesen übereinander. Lehnt Microsoft etwas ab, verschwindet der Auftrag, und der alte Stand ist von selbst wieder da. Neues, das abgelehnt wird, bleibt mit seinem Text liegen.
+
+**Nichts geht doppelt hinaus.** Vor jedem Aufruf steht der Auftrag als unterwegs in der Datenbank. Bleibt die Antwort aus, sieht Briefhafen erst nach. Termine erkennt es an ihrer `transactionId`, Kontakte, Aufgaben und Notizen am Inhalt, wobei Gleiches von vorher nicht zählt. Was Post auslöst, wartet danach zwei Minuten bis zum zweiten Versuch. Bei Absagen und Antworten auf Einladungen, die schon gewirkt haben, geht keine zweite Mail hinaus.
+
+**Geänderte Fassungen.** Vor jedem Schreiben holt Briefhafen den jetzigen Stand. Gefragt wird nur, wenn beide Seiten dasselbe Feld geändert haben. Hat jemand am Telefon den Ort geändert und du hier den Titel, gilt beides. Bei Kurznotizen prüft Microsoft selbst, dort entsteht im Zweifel eine zweite Notiz.
+
+**Takt.** Die Bereiche laufen in derselben Sperre wie die Post und immer nach ihr. Wartet jemand auf einen Ordner oder eine fällige Mail, geben sie nach. Gemessen am nachgestellten Postfach mit 30 Mails, je Abgleich ohne Änderungen:
+
+| | alle Bereiche aus | alle an |
+| --- | --- | --- |
+| jede Minute | 4 Anfragen, wie in 0.1 | 4 und danach 2 für zwei Kalender |
+| Klick auf einen Ordner | 1, wie in 0.1 | 1 |
+| alle fünf Minuten | 4 | 4 und danach 7 |
+
+Je eingeblendetem Kalender ist es jede Minute eine Anfrage, denn für Kalender gibt es keine Liste der Änderungen über alle hinweg. Gelesen werden dabei die Tage von einer Woche zurück bis fünf Wochen voraus, das ganze Fenster (Vormonat bis dreizehn Monate voraus) alle sechs Stunden. Kontakte kommen stündlich, bei offener Ansicht alle fünf Minuten.
+
+**Rechte.** Jeder Bereich hat eins. Gefragt wird beim Einschalten, erneuert immer nur mit dem, was Microsoft gegeben hat. Scheitert eine Erneuerung mit Bereichen, versucht Briefhafen es einmal nur mit den Rechten der Post, bevor es die Schlüssel aufgibt. Ein 403 schaltet nur den einen Bereich ab. Seine Daten bleiben liegen, wartende Änderungen halten an und gehen auch nach dem Wiedereinschalten erst auf Knopfdruck hinaus.
+
+**Zeiten.** Gespeichert sind Millisekunden, bei Ganztägigem die Tage. An Microsoft gehen Ortszeit und Windows-Name der Zone, weil nicht jeder IANA-Name dort bekannt ist (Wien und Zürich stehen nicht in der Liste). Die doppelte Stunde im Herbst lässt sich so nicht ausdrücken, ein einzelner Termin darin geht deshalb in UTC hinaus.
+
+**Umstieg.** Die Datenbank hat jetzt Fassung 2 mit acht neuen Tabellen, die alten bleiben Zeichen für Zeichen gleich. Ein offener Tab mit 0.1 lässt los, sobald er fertig geschrieben hat. Tut er das zehn Sekunden lang nicht, sagt die neue Seite, was zu tun ist. Eine Seite mit 0.1 öffnet diesen Bestand danach nicht mehr. Der Browsertest „Umstieg von 0.1“ holt die alte Seite aus dem Git-Verlauf und meldet, wenn es keinen gibt.
+
+**Abweichungen vom Auftrag:**
+
+- Erinnerungen, die jemand in Outlook wegnimmt, klingeln hier trotzdem. Dafür müsste Briefhafen `reminderView` abfragen, das wäre jede Minute eine Anfrage mehr. Kalender, die andere geteilt haben, klingeln gar nicht, sonst meldet sich der ganze Verein.
+- Eine Aufgabe zu schlummern, verschiebt ihre Erinnerungszeit bei Microsoft. Wegnehmen gilt nur in diesem Browser.
+- Kontaktordner werden nur in der ersten Ebene gelesen.
+- Bilder in Kurznotizen fehlen. Microsoft beschreibt ihre Namen und Größen, aber nicht, wo ihr Inhalt steht.
+- Einladungen, die schon 0.1 geladen hatte, sind nicht als solche zu erkennen.
+- Eine Aufgabe in eine andere Liste zu legen, geht nicht. Beschrieben ist bei Microsoft nur der Weg, sie neu anzulegen und die alte zu löschen, und dabei gingen Anhänge verloren.
+
+**Nur am nachgestellten Postfach gesehen** und vor dem ersten echten Konto zu messen. Wo die Dokumentation schweigt, nimmt `probe-areas.js` einen der möglichen Wege, die Liste steht dort in `ASSUMED`:
+
+- ob ein zweites Anlegen mit derselben `transactionId` den vorhandenen Termin liefert oder eine Ablehnung (beides ist geprüft)
+- ob ein abgelehnter Termin aus dem Kalender verschwindet
+- ob Eingeladene Post bekommen, wenn sich nur Erinnerung, Farbe oder „Anzeigen als“ ändert. Briefhafen sagt dort, dass es das nicht weiß
+- ob die nächste Aufgabe einer Reihe als neue Aufgabe erscheint
+- ob Fälligkeit und Erinnerung mit `null` wieder verschwinden
+- ob Ganztägiges in jeder Zone seine Tage behält
+- ob die Liste der geänderten Aufgaben den Verweis auf die Mail mitbringt
+- ob Notizen nach dem Schreiben denselben Text zurückgeben, sonst entstünde nach einem Abriss eine zweite
+
+## Kalender
+
+Die Bereiche haben links eine schmale Leiste, auf dem Telefon liegt sie unten. Sie erscheint, sobald ein Postfach einen Bereich an hat, und im Probierpostfach immer. Ohne sie sieht alles aus wie in 0.1. Termine lassen sich anlegen, durchsuchen, ändern und löschen. Antworten und Einladungen nutzen dieselbe Warteschlange wie Änderungen.
+
+| Datei | Inhalt |
+| --- | --- |
+| `src/ui/days.js` | wo ein Termin liegt und wie seine Zeit heißt, reine Funktionen ohne Seite |
+| `src/ui/calendar.js` | Tag, Woche, Monat, Liste, der offene Termin, Suche, Tasten |
+| `src/ui/pending.js` | was noch nicht bei Microsoft ist, für alle Bereiche gleich |
+| `tests/days.test.mjs` | Überlappung, Mitternacht, mehrtägig, ganztägig, 23 und 25 Stunden, vier Zonen |
+
+**Eine Ansicht je Bereich.** `app.area(name, view)` nimmt sie auf, den Vertrag beschreibt der Kommentar über `addArea` in `app.js`. Jeder Bereich behält seine Teile in der Seite, deshalb bleiben Auswahl, Suche und Fokus beim Wechsel stehen. Wie weit gerollt war, merkt sich `app.js`, weil Browser das bei ausgeblendeten Teilen vergessen. Der Verlauf des Browsers kennt Bereich und Spalte.
+
+**Lage.** Gerechnet wird in Minuten der Ortszeit, nicht in vergangener Zeit. Am Tag mit 23 Stunden bleibt die Stunde, die es nicht gibt, schraffiert stehen. Am Tag mit 25 Stunden steht an der doppelten „Stunde kommt zweimal“. Was sich überlappt, steht nebeneinander. Passt es nicht mehr lesbar, sammelt eine Spalte den Rest, und ein Druck darauf öffnet den Tag, vom Tag aus die Liste. Was bis zur selben Uhrzeit des nächsten Tages dauert oder länger, steht oben in der Zeile der ganzen Tage.
+
+**Leer oder nicht geladen.** Tage, für die `covered` nein sagt, sind schraffiert, und darüber steht, ob noch geladen wird oder das Netz fehlt. Ein leerer Tag ist wirklich leer.
+
+**Farben.** Ein Kalender trägt seine eigene Farbe, sonst die von Microsoft genannte, sonst eine aus einem Vorrat, die kein anderer hat. Kommt ein Postfach dazu, kann so eine Vorratsfarbe einmal wechseln. Aus jeder Farbe mischt die CSS mit `oklch()` Grund, Rand und Schrift für hell und dunkel, damit der Kontrast stimmt. Mit Vorbehalt ist gestrichelt und gestreift, Abgesagtes durchgestrichen, Privates trägt ein Schloss, Wartendes eine Uhr.
+
+**Tempo.** Bei 1.000 Terminen im Monat dauert der längste Schritt beim Blättern in Monat, Woche und Tag höchstens 35 Millisekunden, in der Liste bis 170, gemessen auf dem Entwicklungsrechner in allen drei Browsern. Die meiste Zeit brauchte vorher `Intl` für die Ortszeit, deshalb merkt sich `wall()` in `times.js` bis zu 20.000 Ergebnisse.
+
+**Abweichungen und Grenzen:**
+
+- Im Raster einer Woche oder eines Tages hört ein Vorleseprogramm Tag, Titel und Zeit, in Monat und Liste Tag, Zeit und Titel. Der gesprochene Text folgt dem sichtbaren, sonst fände die Sprachsteuerung die Termine nicht.
+- Auf dem Telefon rollt die Woche in sich zur Seite, sieben Spalten wären dort unlesbar. Eine halbe Stunde ist im Raster 32 Pixel hoch, weniger als die 44 für andere Tippziele. Mit 44 wären auf dem Schirm nur noch fünf bis sechs Stunden zu sehen. Die Liste, mit der es dort beginnt, hat volle Größe.
+- Die Namen der Bereiche in der Leiste am Telefon wachsen nicht mit einer größeren Schrift, fünf davon hätten sonst keinen Platz.
+- Die Suche geht nur über geladene Termine, und das steht dabei. Kommende zuerst, danach vergangene, höchstens 300.
+- Die Rücktaste tut im Kalender nichts. WebKit ging damit sonst im Verlauf zurück in die Post.
+- `isolation: isolate` am Kalender ist nötig. Ohne lagen die festen Köpfe des Rasters auf dem Telefon über der Seitenspalte und verdeckten die Haken der Kalender. axe-core merkt so etwas nicht, der Browsertest prüft es jetzt Punkt für Punkt.
+
+Nicht geprüft: ein echtes Konto, ein echtes Vorleseprogramm, ein echtes Telefon.
+
 ## Wo neue Befehle hingehören
 
 Knöpfe, Menüs, Tasten, die Übersicht mit `?` und die Karten der Startseite kommen aus einer Tabelle in `app.js`. Neue Einträge trägt `app.register({ id: { label, icon, key, hint, when, run } })` ein. Was dort fehlt, ist nirgends zu sehen.
@@ -167,3 +257,19 @@ Knöpfe, Menüs, Tasten, die Übersicht mit `?` und die Karten der Startseite ko
 
 - Neue Symbole kommen in die Liste `ICONS` in `scripts/build.mjs`, sonst bricht der Bau ab.
 - In der Testfassung steht `window.briefhafen = { app, trialGraph }` bereit.
+
+## Bedienung in 0.2
+
+| Quelle | Aufgabe |
+| --- | --- |
+| `src/ui/forms.js`, `dom.js` | Formulare, Änderungen sichern, Eingaben vor versehentlichem Schließen schützen |
+| `src/ui/events.js` | Termine, Wiederholungen, Auswahl zwischen Termin und Serie, Vorschau der Empfänger |
+| `src/ui/records.js` | gemeinsame Liste, Details, Suche und Tastaturbedienung für Kontakte, Aufgaben und Notizen |
+| `src/ui/contacts.js`, `tasks.js`, `notes.js` | Formulare und Ansichten der drei Bereiche, OneNote bei Bedarf |
+| `src/ui/reminders.js` | Fälligkeit, Zurückstellen, Benachrichtigungen |
+| `src/ui/mailbox.js` | Ordner und zusätzliche Postfacheinstellungen bei Microsoft |
+| `src/ui/compose.js`, `src/mail/outbox.js` | lokal geplanter Versand und Zurückholen |
+
+Änderungen an Ordnern, Posteingangsregeln und automatischen Antworten gehen direkt an Microsoft. Beim Löschen eines Ordners prüft die Oberfläche noch einmal dessen Namen, Belegung und Unterordner. Externe Antworten brauchen eine Bestätigung. Neue Regeln verwenden eine gezielte Absender- oder Betreffbedingung. Aktionen wie Weiterleitungen sind nicht Teil des Editors.
+
+Der Test `tests/ui.mjs` läuft gegen eine lokale Nachbildung mit erfundenen Nachrichten und blockiert externe Anfragen. Einladungen werden dort nur protokolliert. Die echte Zustellung und die Übernahme der Einstellungen durch einen produktiven Mandanten bleiben separat zu prüfen.

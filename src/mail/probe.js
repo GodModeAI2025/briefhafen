@@ -1,5 +1,6 @@
 // A small Microsoft Graph for mail. It backs the trial mailbox and every test,
 // so it refuses what the real service documents as an error instead of being lenient.
+import { createAreas } from './probe-areas.js';
 /* global TEST */
 // Planned faults and the log are for the tests. The page that people get is built without them.
 const HELP = typeof TEST === 'undefined' || TEST;
@@ -47,14 +48,19 @@ export function createGraph({
   user = { id: 'probe', displayName: 'Mira Falk', mail: 'mira@hafen.example', userPrincipalName: 'mira@hafen.example' },
   tokens = () => true,
   sentDelay = 0,
+  // The rights beyond the mail this mailbox was given, such as "Calendars.ReadWrite".
+  rights = [],
+  assume = {},
 } = {}) {
   let counter = 0;
   let sequence = 0;
   let oldestDelta = 0;
-  let running = 0;
+  const running = { mail: 0, onenote: 0 };
   const folders = new Map();
   const messages = new Map();
   const uploads = new Map();
+  const rules = new Map();
+  let replies = { status: 'disabled', externalAudience: 'none', internalReplyMessage: '', externalReplyMessage: '' };
   const changes = [];
   const outbound = [];
   const failures = [];
@@ -96,7 +102,8 @@ export function createGraph({
     const m = messages.get(id) || [...messages.values()].find((x) => shortId(x) === id);
     return m && m.parentFolderId !== PURGED ? m : refuse(404, 'ErrorItemNotFound', 'Nachricht nicht gefunden.');
   };
-  const show = (m, { select, immutable, text, expand } = {}) => {
+  const show = (m, o = {}) => {
+    const { select, immutable, text, expand } = o;
     const full = {
       id: immutable ? m.key : shortId(m),
       changeKey: m.changeKey,
@@ -122,10 +129,15 @@ export function createGraph({
       bodyPreview: strip(m.body.content).slice(0, 255),
       body: text ? { contentType: 'text', content: strip(m.body.content) } : m.body,
       internetMessageHeaders: m.internetMessageHeaders,
+      webLink: 'https://outlook.office365.com/owa/?ItemID=' + m.key + '&exvsurl=1&viewmodel=ReadMessageItem',
     };
+    for (const k of select || []) if (!(k in full)) refuse(400, 'RequestBroker--ParseUri', 'Unbekanntes Feld: ' + k);
     const out = select ? Object.fromEntries(['id', ...select].map((k) => [k, full[k]])) : full;
     if (!select) delete out.internetMessageHeaders;
-    if (expand) out.attachments = m.attachments.map(showAttachment);
+    if (expand === 'attachments') out.attachments = m.attachments.map(showAttachment);
+    // The kind stands in every answer, the fields of an invitation only in those that ask for no selection.
+    if (m.meeting) Object.assign(out, { '@odata.type': '#microsoft.graph.' + m.meeting.kind }, !select && areas.meeting(m, o));
+    if (expand === 'event') out.event = areas.eventOf(m, o);
     return structuredClone(out);
   };
   const showAttachment = ({ contentBytes, ...a }) => ({ '@odata.type': '#microsoft.graph.fileAttachment', ...a });
@@ -164,6 +176,17 @@ export function createGraph({
         ...a,
       })),
     };
+    if (place === 'inbox' && !m.isDraft) {
+      for (const r of rules.values()) {
+        if (!r.isEnabled) continue;
+        const c = r.conditions;
+        if (c.fromAddresses && !c.fromAddresses.some((p) => p.emailAddress.address.toLowerCase() === m.from?.emailAddress?.address?.toLowerCase())) continue;
+        if (c.subjectContains && !c.subjectContains.some((s) => m.subject.toLowerCase().includes(s.toLowerCase()))) continue;
+        if (r.actions.markAsRead) m.isRead = true;
+        if (folders.has(r.actions.moveToFolder)) m.parentFolderId = r.actions.moveToFolder;
+        if (r.actions.stopProcessingRules) break;
+      }
+    }
     messages.set(key, m);
     changed(m, m.parentFolderId, 'full');
     return m;
@@ -346,6 +369,30 @@ export function createGraph({
     let hit;
     const is = (verb, pattern) => method === verb && (hit = pattern.exec(path));
     if (is('GET', /^\/me$/)) return json(200, user);
+    if (/^\/me\/(mailboxSettings|mailFolders\/inbox\/messageRules)/i.test(path)) {
+      if (!rights.includes('MailboxSettings.ReadWrite')) refuse(403, 'ErrorAccessDenied', 'Postfacheinstellungen gesperrt.');
+      if (is('GET', /^\/me\/mailboxSettings\/automaticRepliesSetting$/i)) return json(200, replies);
+      if (is('PATCH', /^\/me\/mailboxSettings$/i)) {
+        replies = { ...replies, ...data.automaticRepliesSetting };
+        return json(200, { automaticRepliesSetting: replies });
+      }
+      if (is('GET', /^\/me\/mailFolders\/inbox\/messageRules$/i)) return json(200, { value: [...rules.values()] });
+      if (is('POST', /^\/me\/mailFolders\/inbox\/messageRules$/i)) {
+        if (data.actions.moveToFolder) folder(data.actions.moveToFolder);
+        const id = next('R');
+        rules.set(id, { ...data, id });
+        return json(201, rules.get(id));
+      }
+      if ((hit = /^\/me\/mailFolders\/inbox\/messageRules\/([^/]+)$/i.exec(path))) {
+        const id = decodeURIComponent(hit[1]);
+        if (!rules.has(id)) refuse(404, 'ErrorItemNotFound', 'Diese Regel gibt es nicht mehr.');
+        if (method === 'PATCH') return json(200, Object.assign(rules.get(id), data));
+        if (method === 'DELETE') {
+          rules.delete(id);
+          return { status: 204, headers: {}, body: null };
+        }
+      }
+    }
     if (is('GET', /^\/me\/mailFolders\/delta$/i)) {
       const all = [...folders.values()].map(showFolder);
       const offset = Number(q.get('$skiptoken')) || 0;
@@ -374,7 +421,7 @@ export function createGraph({
     if (is('POST', /^\/me\/mailFolders\/([^/]+)\/move$/i)) {
       const f = folder(hit[1]);
       if (f.wellKnown) refuse(400, 'ErrorMoveDistinguishedFolder', 'Standardordner lassen sich nicht verschieben.');
-      f.parentFolderId = folder(data.destinationId).id;
+      f.parentFolderId = data.destinationId === 'msgfolderroot' ? 'root' : folder(data.destinationId).id;
       return json(201, showFolder(f));
     }
     if (is('DELETE', /^\/me\/mailFolders\/([^/]+)$/i)) {
@@ -399,7 +446,7 @@ export function createGraph({
       return json(201, show(m, o));
     }
     if (is('GET', /^\/me\/messages\/([^/]+)$/i))
-      return json(200, show(find(hit[1]), { ...o, select: q.get('$select')?.split(','), expand: /^attachments/.test(q.get('$expand') || '') }));
+      return json(200, show(find(hit[1]), { ...o, select: q.get('$select')?.split(','), expand: { attachments: 'attachments', 'microsoft.graph.eventMessage/event': 'event' }[(q.get('$expand') || '').replace(/\(.*/, '')] }));
     if (is('GET', /^\/me\/messages\/([^/]+)\/\$value$/i))
       return { status: 200, headers: { 'content-type': 'text/plain' }, body: mime(find(hit[1])) };
     if (is('PATCH', /^\/me\/messages\/([^/]+)$/i)) return json(200, show(patch(find(hit[1]), data), o));
@@ -457,8 +504,9 @@ export function createGraph({
         ? { status: 200, headers: { 'content-type': a.contentType }, body: bytesOf(a.contentBytes) }
         : json(200, { ...showAttachment(a), contentBytes: a.contentBytes });
     }
-    return refuse(501, 'NotImplemented', 'Im Nachbau nicht vorhanden: ' + method + ' ' + path);
+    return (await areas.route(method, path, q, data, o)) || refuse(501, 'NotImplemented', 'Im Nachbau nicht vorhanden: ' + method + ' ' + path);
   }
+  const areas = createAreas({ HELP, now, user, refuse, json, page, token, untoken, strip, bytesOf, rights: new Set(rights), assume });
 
   function upload(method, id, headers, body) {
     const u = uploads.get(id) || refuse(404, 'ErrorItemNotFound', 'Unbekannte Übertragung.');
@@ -491,7 +539,9 @@ export function createGraph({
     headers = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
     if (HELP) log.push({ method, url, headers, body });
     const planned = !HELP ? -1 : failures.findIndex((f) => (!f.match || f.match.test(method + ' ' + url)) && !f.after--);
-    running++;
+    // OneNote counts for itself, five at a time.
+    const side = /\/me\/onenote\//.test(url) ? 'onenote' : 'mail';
+    running[side]++;
     try {
       if (HELP && planned >= 0) {
         const f = failures[planned];
@@ -502,13 +552,14 @@ export function createGraph({
         if (f.lost) throw new TypeError('Failed to fetch');
         refuse(f.status, f.code || 'Probe', 'Geplanter Fehler', f.headers);
       }
-      if (running > 4) refuse(429, 'ApplicationThrottled', 'Mehr als vier Anfragen gleichzeitig.', { 'Retry-After': '1' });
+      if (running.mail > 4) refuse(429, 'ApplicationThrottled', 'Mehr als vier Anfragen gleichzeitig.', { 'Retry-After': '1' });
+      if (running.onenote > 5) refuse(429, '20166', 'Too many requests.');
       return await dispatch(method, url, headers, body);
     } catch (e) {
       if (!(e instanceof Refusal)) throw e;
       return json(e.status, { error: { code: e.code, message: e.message } }, e.headers);
     } finally {
-      running--;
+      running[side]--;
     }
   }
   async function dispatch(method, url, headers, body) {
@@ -519,12 +570,17 @@ export function createGraph({
     if (!bearer || !tokens(bearer[1])) refuse(401, 'InvalidAuthenticationToken', 'Token fehlt oder ist abgelaufen.');
     const u = new URL(url);
     const path = u.pathname.slice('/v1.0'.length);
-    const prefer = headers.prefer || '';
-    const o = {
-      immutable: /IdType="ImmutableId"/.test(prefer),
-      text: /outlook\.body-content-type="text"/.test(prefer),
-      pageSize: Number(/odata\.maxpagesize=(\d+)/.exec(prefer)?.[1]) || 0,
+    const wishes = (headers) => {
+      const prefer = headers.prefer || '';
+      return {
+        headers,
+        immutable: /IdType="ImmutableId"/.test(prefer),
+        text: /outlook\.body-content-type="text"/.test(prefer),
+        pageSize: Number(/odata\.maxpagesize=(\d+)/.exec(prefer)?.[1]) || 0,
+        zone: /outlook\.timezone="([^"]+)"/.exec(prefer)?.[1] || '',
+      };
     };
+    const o = wishes(headers);
     if (typeof body === 'string' && body && !/^application\/json/.test(headers['content-type'] || ''))
       refuse(415, 'UnsupportedMediaType', 'Content-Type application/json fehlt.');
     const data = typeof body === 'string' && body ? JSON.parse(body) : {};
@@ -543,7 +599,7 @@ export function createGraph({
             refuse(f.status, f.code || 'Probe', 'Geplanter Fehler', f.headers);
           }
           const x = new URL(ROOT + r.url);
-          const io = { ...o, immutable: /IdType="ImmutableId"/.test(inner.prefer || '') };
+          const io = wishes(inner);
           const a = await route(r.method, x.pathname.slice('/v1.0'.length), x.searchParams, r.body || {}, io);
           responses.push({ id: r.id, status: a.status, headers: a.headers, body: a.body });
         } catch (e) {
@@ -568,6 +624,7 @@ export function createGraph({
     move: (m, ref) => move(m, folder(ref).id),
     purge: (m) => move(m, PURGED),
     outbound,
+    ...areas.help,
     ...(HELP && {
       log,
       expireDelta: () => (oldestDelta = ++sequence),

@@ -6,6 +6,7 @@ import { prepare, frameOf } from './frame.js';
 import { STATES } from './compose.js';
 import { senderWarnings, fileRisk, safeLink, clean, bare, SAFE } from '../mail/check.js';
 import { due } from '../mail/outbox.js';
+import { inviteCard } from './events.js';
 
 const DRAFT = ['edit', 'resend', 'delete'];
 const BAR = ['reply', 'replyAll', 'forward', 'archive', 'delete', 'junk', 'move', 'flag', 'unread'];
@@ -22,6 +23,47 @@ const fileIcon = (name, risk) =>
 // Mail without colours of its own may follow the dark theme, everything else keeps its white paper.
 const colourless = (root) => !root.querySelector('style,[bgcolor],[background],[color]') && ![...root.querySelectorAll('[style]')].some((e) => /color|background/i.test(e.getAttribute('style')));
 const DARK = 'html{color-scheme:dark;background:#132c33;color:#e2edef}a{color:#8ad6e1}blockquote{border-color:#3c5b63}';
+
+function framed(app, p, remote, title, lying) {
+  const simple = colourless(p.root);
+  const style = p.root.ownerDocument.createElement('style');
+  // A letter laid out in tables brings its own margins.
+  style.textContent = simple ? (app.dark() ? DARK : 'a{color:#0d5f6e}') : p.root.querySelector('body>table,body>center,body>div>table') ? 'body{padding:0}' : '';
+  p.root.querySelector('head').append(style);
+  const frame = frameOf(p, { remote, title, lying });
+  frame.classList.toggle('paper', !simple);
+  // Keys pressed after a click into the text would otherwise end in the frame.
+  frame.addEventListener('load', () => frame.contentDocument?.addEventListener('keydown', app.onKey));
+  return frame;
+}
+// Plain text goes into the page as text, only web addresses become links.
+export function plain(text) {
+  const out = h('div', { class: 'plain-text' });
+  let at = 0;
+  for (const hit of text.matchAll(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g)) {
+    const url = safeLink(hit[0]);
+    out.append(text.slice(at, hit.index), url ? h('a', { href: url.href, target: '_blank', rel: 'noopener noreferrer' }, hit[0]) : hit[0]);
+    at = hit.index + hit[0].length;
+  }
+  out.append(text.slice(at));
+  return out;
+}
+// What somebody else wrote, in a mail or in an event: { warning, pictures, text } to put on the page, and the files the text shows itself.
+// remote: pictures from the net may come, load: what the button does that allows it. warnings: () => what is known beside the text.
+export function foreign(app, { html, text, files = [] }, { remote = false, load, title, about, warnings = () => [] }) {
+  const p = html === undefined ? null : prepare({ html, files, remote });
+  const careful = () => {
+    const list = [...warnings(), ...(p?.lies || []).slice(0, 5).map(({ text, host }) => `Ein Link zeigt „${bare(text).replace(/\s+/g, ' ').trim().slice(0, 80)}“, führt aber zu ${host}.`)];
+    return h('div', { class: 'warning', role: 'note', 'aria-label': 'Warnung', hidden: !list.length }, icon('triangle-alert'), h('div', {}, h('b', {}, 'Vorsicht bei ' + about), h('ul', {}, list.map((w) => h('li', {}, w)))));
+  };
+  let warning = careful();
+  return {
+    used: p?.used,
+    warning,
+    pictures: p?.blocked && !remote ? h('div', { class: 'hint pictures' }, icon('image-off'), h('p', {}, 'Bilder aus dem Netz sind gesperrt. Beim Laden erfährt der Absender, wann und von wo du liest.'), button('Bilder laden', null, load)) : null,
+    text: p ? framed(app, p, remote, title, () => (warning.replaceWith((warning = careful())))) : plain(text || ''),
+  };
+}
 
 export function createReader(app, root) {
   const bar = h('div', { class: 'bar', role: 'toolbar', 'aria-label': 'Nachricht' });
@@ -118,7 +160,7 @@ export function createReader(app, root) {
         c.element = h('article', { class: 'mail' });
         build(c, list.length > 1);
       } else if (c.message !== m) {
-        const redraw = c.message.read !== m.read || c.message.flag !== m.flag;
+        const redraw = c.message.read !== m.read || c.message.flag !== m.flag || JSON.stringify(c.message.categories) !== JSON.stringify(m.categories);
         c.message = m;
         if (redraw) drawHead(c, list.length > 1);
       }
@@ -172,6 +214,7 @@ export function createReader(app, root) {
         h('div', { class: 'people' },
           h('p', {}, h('b', {}, nameOfPerson(m.from)), m.draft && h('em', {}, STATES[m.state] || 'Entwurf')),
           c.open && nameOfPerson(m.from) !== m.from.address && h('p', { class: 'address' }, m.from.address),
+          c.open && !!m.categories?.length && h('p', { class: 'address mail-tags' }, icon('tag'), ' ', m.categories.join(' · ')),
           c.open
             ? h('button', { type: 'button', class: 'to', 'aria-expanded': String(!!c.details), onclick: () => ((c.details = !c.details), drawHead(c, several)) }, h('span', {}, to), icon('chevron-down'))
             : h('p', { class: 'peek' }, m.preview)),
@@ -223,26 +266,22 @@ export function createReader(app, root) {
 
   function fillBody(c) {
     const { message: m, body } = c;
-    const parts = [];
-    const p = body.html === undefined ? null : prepare({ html: body.html, files: body.files, remote: c.remote });
-    if (m.local && m.state !== 'draft') parts.push(state(m));
-    const careful = () => {
-      const warnings = [...(m.local ? [] : senderWarnings(m, body)), ...(p?.lies || []).slice(0, 5).map(({ text, host }) => `Ein Link zeigt „${bare(text).replace(/\s+/g, ' ').trim().slice(0, 80)}“, führt aber zu ${host}.`)];
-      return h('div', { class: 'warning', role: 'note', 'aria-label': 'Warnung', hidden: !warnings.length }, icon('triangle-alert'), h('div', {}, h('b', {}, 'Vorsicht bei dieser Nachricht'), h('ul', {}, warnings.map((w) => h('li', {}, w)))));
+    const load = () => {
+      c.remote = true;
+      fillBody(c);
+      sheet.focus({ preventScroll: true });
+      if (app.trial) toast('Im Probierpostfach führen die Bildadressen ins Leere, deshalb bleiben die Felder grau.');
     };
-    let warning = careful();
-    parts.push(warning);
-    if (p?.blocked && !c.remote)
-      parts.push(h('div', { class: 'hint pictures' }, icon('image-off'), h('p', {}, 'Bilder aus dem Netz sind gesperrt. Beim Laden erfährt der Absender, wann und von wo du liest.'), button('Bilder laden', null, () => {
-        c.remote = true;
-        fillBody(c);
-        sheet.focus({ preventScroll: true });
-        if (app.trial) toast('Im Probierpostfach führen die Bildadressen ins Leere, deshalb bleiben die Felder grau.');
-      })));
-    const files = body.files.filter((f) => !p?.used.has(f.id));
-    if (files.length) parts.push(h('ul', { class: 'files', 'aria-label': 'Anhänge' }, files.map((f) => h('li', {}, attachment(m, f)))));
-    parts.push(p ? html(c, p, () => (warning.replaceWith((warning = careful())))) : plain(body.text || ''));
-    c.box.replaceChildren(...parts);
+    const { used, warning, pictures, text } = foreign(app, body, { remote: c.remote, load, title: 'Text der Nachricht', about: 'dieser Nachricht', warnings: () => (m.local ? [] : senderWarnings(m, body)) });
+    const files = body.files.filter((f) => !used?.has(f.id));
+    c.box.replaceChildren(...[
+      m.local && m.state !== 'draft' && state(m),
+      warning,
+      body.invite && inviteCard(app, m, body.invite),
+      pictures,
+      files.length > 0 && h('ul', { class: 'files', 'aria-label': 'Anhänge' }, files.map((f) => h('li', {}, attachment(m, f)))),
+      text,
+    ].filter(Boolean));
   }
   // What the outbox is doing with it, in words.
   function state(m) {
@@ -258,37 +297,15 @@ export function createReader(app, root) {
           ? d.error + ' Briefhafen versucht es von selbst wieder, solange diese Seite offen ist.'
           : due(d)
             ? 'Wird gleich gesendet.'
-            : `Wird um ${new Date(d.sendAt).toLocaleTimeString('de-DE')} Uhr gesendet. Bis dahin kannst du sie zurückholen.`
+            : d.scheduled
+              ? 'Versand geplant für ' + fullDate(d.sendAt) + '. Bis dahin kannst du sie zurückholen. Briefhafen muss zum Versand offen sein.'
+              : `Wird um ${new Date(d.sendAt).toLocaleTimeString('de-DE')} Uhr gesendet. Bis dahin kannst du sie zurückholen.`
         : {
             running: 'Die Nachricht ist gerade auf dem Weg zu Microsoft und lässt sich nicht mehr zurückholen.',
             unsure: 'Beim Senden ist die Verbindung abgerissen. Ob die Nachricht hinausging, klärt Briefhafen in den nächsten Minuten. Bis dahin sendet es sie nicht noch einmal, sonst käme sie womöglich doppelt an.',
             stopped: 'Angehalten. ' + (d.error || ''),
           }[m.state];
     return h('div', { class: m.state === 'stopped' ? 'warning' : 'hint', role: 'note' }, icon(m.state === 'stopped' ? 'triangle-alert' : 'clock-arrow-up'), h('p', {}, says), apart && button('Verbinden', null, () => app.attempt(() => app.reconnect(a))));
-  }
-  function html(c, p, lying) {
-    const simple = colourless(p.root);
-    const style = p.root.ownerDocument.createElement('style');
-    // A letter laid out in tables brings its own margins.
-    style.textContent = simple ? (app.dark() ? DARK : 'a{color:#0d5f6e}') : p.root.querySelector('body>table,body>center,body>div>table') ? 'body{padding:0}' : '';
-    p.root.querySelector('head').append(style);
-    const frame = frameOf(p, { remote: c.remote, title: 'Text der Nachricht', lying });
-    frame.classList.toggle('paper', !simple);
-    // Keys pressed after a click into the text would otherwise end in the frame.
-    frame.addEventListener('load', () => frame.contentDocument?.addEventListener('keydown', app.onKey));
-    return frame;
-  }
-  // Plain text goes into the page as text, only web addresses become links.
-  function plain(text) {
-    const out = h('div', { class: 'plain-text' });
-    let at = 0;
-    for (const hit of text.matchAll(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g)) {
-      const url = safeLink(hit[0]);
-      out.append(text.slice(at, hit.index), url ? h('a', { href: url.href, target: '_blank', rel: 'noopener noreferrer' }, hit[0]) : hit[0]);
-      at = hit.index + hit[0].length;
-    }
-    out.append(text.slice(at));
-    return out;
   }
 
   function attachment(m, f) {

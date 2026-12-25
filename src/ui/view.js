@@ -1,4 +1,6 @@
 // Turns messages into the rows of the list. Pure, so the rules can be tested without a browser.
+import { matches } from '../mail/contacts.js';
+
 const DAY = 864e5;
 const start = (t) => new Date(t).setHours(0, 0, 0, 0);
 const month = new Intl.DateTimeFormat('de-DE', { month: 'long', year: 'numeric' });
@@ -33,6 +35,7 @@ const FIELD = {
   von: (m, w) => person(m.from).includes(w),
   an: (m, w) => [...m.to, ...m.cc].some((p) => person(p).includes(w)),
   betreff: (m, w) => m.subject.toLowerCase().includes(w),
+  kategorie: (m, w) => m.categories?.some((c) => c.toLowerCase().includes(w)) || false,
   hat: (m, w) => (w.startsWith('anhang') || w.startsWith('anlage')) && m.files,
   ist: (m, w) => (w === 'ungelesen' ? !m.read : w === 'gelesen' ? m.read : w.startsWith('gekenn') ? m.flag === 'flagged' : w === 'wichtig' ? m.importance === 'high' : false),
   vor: (m, w) => m.at < Date.parse(iso(w)),
@@ -44,10 +47,10 @@ const iso = (w) => {
   return (d ? `${d[3]}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}` : w) + 'T00:00';
 };
 const parse = (query) =>
-  [...query.toLowerCase().matchAll(/(?:(von|an|betreff|hat|ist|vor|nach):)?(?:"([^"]*)"|(\S+))/g)]
+  [...query.toLowerCase().matchAll(/(?:(von|an|betreff|kategorie|hat|ist|vor|nach):)?(?:"([^"]*)"|(\S+))/g)]
     .map(([, field, quoted, word]) => ({ field, word: quoted ?? word }))
     // A keyword without its value asks for nothing yet, so the list does not go blank while typing.
-    .filter(({ field, word }) => field || !/^(von|an|betreff|hat|ist|vor|nach):$/.test(word));
+    .filter(({ field, word }) => field || !/^(von|an|betreff|kategorie|hat|ist|vor|nach):$/.test(word));
 export function matcher(query) {
   const parts = parse(query);
   return (m) => {
@@ -108,10 +111,17 @@ export function buildRows(messages, { query = '', filter = 'all', sort = 'date',
 }
 
 // People the owner wrote to come first. Mail that merely arrived never moves a stranger up.
-export function suggestions(messages, text, { sent = () => false, own = [] } = {}, limit = 8) {
+export function suggestions(messages, text, { sent = () => false, own = [], contacts = [] } = {}, limit = 8) {
   const word = text.trim().toLowerCase();
   if (word.length < 2) return [];
   const found = new Map();
+  for (const contact of contacts) {
+    if (!matches(contact, word)) continue;
+    for (const p of contact.emails || []) {
+      const key = p.address.toLowerCase();
+      if (key && !own.includes(key) && !found.has(key)) found.set(key, { name: contact.name || p.name, address: p.address, wrote: Infinity, at: 0 });
+    }
+  }
   const add = (p, wrote, at) => {
     const address = p.address.toLowerCase();
     if (!address || own.includes(address) || !(address.includes(word) || p.name.toLowerCase().includes(word))) return;

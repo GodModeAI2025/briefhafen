@@ -8,12 +8,14 @@ const NONE = ['sentitems', 'deleteditems'];
 export function createFolders(app, root) {
   const tree = h('div', { class: 'tree', onkeydown: walk });
   const top = h('div', { class: 'side-top' });
+  const offer = h('div', { class: 'offer', hidden: true });
   const foot = h('div', { class: 'side-foot' });
   const sign = document.querySelector('#start .sign').cloneNode(true);
   root.append(
-    h('header', { class: 'side-head' }, sign, h('b', {}, 'Briefhafen'), iconButton('Ordner schließen', 'x', app.back, { class: 'close-side' })),
+    h('header', { class: 'side-head' }, sign, h('b', {}, 'Briefhafen'), iconButton('Spalte schließen', 'x', app.back, { class: 'close-side' })),
     top,
     tree,
+    offer,
     foot,
   );
 
@@ -75,9 +77,30 @@ export function createFolders(app, root) {
     return at ? ['Stand ' + shortDate(at), 'ok'] : ['Noch nicht abgeglichen', 'off'];
   }
 
+  // Said once and quietly: there is more than mail. Whoever has switched something on or off knows already.
+  function offering() {
+    const list = app.trial || app.here !== 'mail' || app.model.setting('offered', false) ? [] : app.online().filter((a) => app.linked(a) && !Object.keys(a.areas || {}).length);
+    const names = list.length ? app.offered(list[0]).map((k) => app.AREAS[k].name) : [];
+    offer.hidden = !names.length;
+    if (offer.hidden || offer.dataset.names === names.join()) return;
+    offer.dataset.names = names.join();
+    const said = names.length > 1 ? names.slice(0, -1).join(', ') + ' und ' + names.at(-1) : names[0];
+    offer.replaceChildren(
+      h('p', {}, 'Neu neben der Post: ', h('b', {}, said), '. Einschalten kannst du das in den Einstellungen.'),
+      h('div', {}, button('Einstellungen öffnen', null, () => app.run('settings')), button('Ausblenden', null, () => app.attempt(() => app.model.set('offered', true)))));
+  }
+
   let last = '';
   function render() {
-    app.bar(top, ['new'], app.target(), (c, go) => button(c.label, c.icon, go, { class: 'main' }));
+    const mail = app.here === 'mail';
+    app.bar(top, [mail ? 'new' : app.create()].filter(Boolean), app.target(), (c, go) => button(c.label, c.icon, go, { class: 'main' }));
+    tree.hidden = !mail;
+    root.setAttribute('aria-label', mail ? 'Ordner' : app.AREAS[app.here].name + ', Auswahl');
+    offering();
+    if (mail) folders();
+    footer();
+  }
+  function folders() {
     const closed = new Set(app.model.setting('closed', []));
     const accounts = app.accounts();
     const groups = accounts.map((a) => {
@@ -93,8 +116,7 @@ export function createFolders(app, root) {
     });
     const every = app.online().length > 1 ? app.ALL : null;
     const alone = (a) => a.kind === 'graph' && !app.linked(a);
-    const now = state();
-    const mark = JSON.stringify([app.folderKey, now, app.trial, every && number(every), groups.map(([a, l]) => [a.name, a.address, alone(a), l.map(([f, c, p]) => [f.key, f.name, f.depth, c, p, number(f, c)])])]);
+    const mark = JSON.stringify([app.folderKey, app.trial, every && number(every), groups.map(([a, l]) => [a.name, a.address, alone(a), l.map(([f, c, p]) => [f.key, f.name, f.depth, c, p, number(f, c)])])]);
     if (mark === last) return;
     last = mark;
     const focus = tree.contains(document.activeElement) ? document.activeElement : null;
@@ -116,18 +138,26 @@ export function createFolders(app, root) {
       const again = tree.querySelector(`[data-folder="${CSS.escape(key)}"]`);
       (twist ? again?.closest('.node').querySelector('.twist') : again)?.focus();
     }
-    const t = app.target();
+  }
+  let stood = '';
+  function footer() {
+    const now = state();
+    const mark = JSON.stringify([now, app.trial]);
+    if (mark === stood) return;
+    stood = mark;
+    const focus = foot.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
     foot.replaceChildren(
       ...[
         now && h('p', { class: 'state ' + now[1], title: now[2] || '' }, h('i'), h('span', {}, now[0])),
         now && iconButton('Jetzt abgleichen', 'refresh-cw', () => app.run('refresh'), { class: now[1] === 'busy' ? 'spin' : '' }),
         iconButton('Öffnen', 'plus', (e) => {
           const r = e.currentTarget.getBoundingClientRect();
-          menu(app.entries(['connect', 'openFiles', 'openTrial'], t), r.left, r.top - 8 - 44 * 3);
+          menu(app.entries(['connect', 'openFiles', 'openTrial'], app.target()), r.left, r.top - 8 - 44 * 3);
         }, { 'aria-haspopup': 'menu' }),
         iconButton('Einstellungen', 'settings', () => app.run('settings')),
       ].filter(Boolean),
     );
+    if (focus) foot.querySelector(`[aria-label="${focus}"]`)?.focus();
   }
   return { render };
 }
