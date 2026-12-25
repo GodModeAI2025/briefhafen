@@ -1,4 +1,5 @@
 // Microsoft sign-in for a page without a server: authorization code with PKCE, whole page redirect.
+import { tab } from '../core/protection.js';
 const HOST = 'https://login.microsoftonline.com/';
 const PERSONAL = '9188040d-6c67-4c5b-b112-36a304b66dad';
 // What the mail needs, asked for at the first sign-in. Renewed with exactly what was given, never with more.
@@ -74,7 +75,7 @@ function requireShared(account, scope) {
 
 // areas: those that are switched on and come along. area: the one somebody just switched on.
 // Nothing here is changed before the person leaves: from some refusals Microsoft does not send anybody back.
-export async function start(account, { storage = sessionStorage, go = (u) => location.assign(u), redirect = redirectAddress(), now = Date.now(), areas = [], area = '' } = {}) {
+export async function start(account, { storage = tab, go = (u) => location.assign(u), redirect = redirectAddress(), now = Date.now(), areas = [], area = '' } = {}) {
   if (!validClient(account.clientId) || !validTenant(account.tenant)) throw new LoginError('Client-ID oder Mandant ist ungültig.');
   const verifier = random(64);
   const state = random();
@@ -133,7 +134,7 @@ const keep = (storage, key, data, now) =>
   storage.setItem(TOKENS + key, JSON.stringify({ access: data.access_token, refresh: data.refresh_token, until: now + (data.expires_in || 3600) * 1000, scope: data.scope }));
 
 // Called on every start. Returns null unless Microsoft just sent the person back.
-export async function finish({ storage = sessionStorage, hash = location.hash, clean = () => history.replaceState(null, '', location.pathname), fetch = globalThis.fetch.bind(globalThis), now = Date.now() } = {}) {
+export async function finish({ storage = tab, hash = location.hash, clean = () => history.replaceState(null, '', location.pathname), fetch = globalThis.fetch.bind(globalThis), now = Date.now() } = {}) {
   const q = new URLSearchParams(hash.replace(/^#/, ''));
   if (!q.has('state') || !(q.has('code') || q.has('error'))) return null;
   clean();
@@ -189,10 +190,10 @@ const stored = (storage, key) => JSON.parse(storage.getItem(TOKENS + key) || 'nu
 // Keys from version 0.1 carry no list, they were given for the mail alone.
 const scopeIn = (storage, key) => stored(storage, key)?.scope || asking([]);
 // The areas this tab may fetch. Another tab may hold keys with more or fewer rights for the same mailbox.
-export const allowed = (account, storage = sessionStorage) => (!account.sharedBy && stored(storage, account.key) ? areasIn(scopeIn(storage, account.key)) : []);
+export const allowed = (account, storage = tab) => (!account.sharedBy && stored(storage, account.key) ? areasIn(scopeIn(storage, account.key)) : []);
 
 // Tokens live in this tab only and disappear when it closes.
-export function tokenSource(account, { storage = sessionStorage, fetch = globalThis.fetch.bind(globalThis), now = () => Date.now() } = {}) {
+export function tokenSource(account, { storage = tab, fetch = globalThis.fetch.bind(globalThis), now = () => Date.now() } = {}) {
   let running = null;
   const key = accessKey(account);
   const read = () => stored(storage, key);
@@ -221,5 +222,5 @@ export function tokenSource(account, { storage = sessionStorage, fetch = globalT
     return read().access;
   };
 }
-export const connected = (account, storage = sessionStorage) => !!storage.getItem(TOKENS + accessKey(account));
-export const forget = (account, storage = sessionStorage) => storage.removeItem(TOKENS + accessKey(account));
+export const connected = (account, storage = tab) => !!storage.getItem(TOKENS + accessKey(account));
+export const forget = (account, storage = tab) => storage.removeItem(TOKENS + accessKey(account));

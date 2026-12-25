@@ -20,6 +20,7 @@
 <p class="lead">Kontakte, Aufgaben und Notizen gehören dazu. Du verbindest dein Postfach direkt mit Microsoft oder probierst alles mit Beispieldaten aus.</p>
 <div id="ways"></div>
 <p class="limits">Mit IMAP, POP3 und SMTP kommt Briefhafen nicht zurecht, denn eine Webseite darf solche Verbindungen nicht aufbauen.</p>
+<div id="protect-start" hidden></div>
 </div>
 </main>
 <nav id="areas" aria-label="Bereiche" hidden></nav>
@@ -33,7 +34,7 @@
 <section id="compose" aria-label="Nachricht schreiben"></section>
 </main>
 <div id="drop" hidden><p>Zum Öffnen loslassen</p></div>
-<input type="file" id="files" multiple accept=".eml,.mbox,.mbx,message/rfc822" hidden>
+<input type="file" id="files" autocomplete="off" multiple accept=".eml,.mbox,.mbx,message/rfc822" hidden>
 <div id="toast" role="status"></div>
 <noscript>Briefhafen braucht JavaScript.</noscript>
 <script type="text/plain" id="licences">%%LICENCES%%</script>

@@ -1,6 +1,6 @@
 {
   "name": "briefhafen",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "private": true,
   "description": "Post, Kalender, Kontakte, Aufgaben und Notizen in einer HTML-Datei für Microsoft 365 und Outlook.com",
@@ -12,7 +12,10 @@
     "test:ui": "node tests/ui.mjs"
   },
   "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.0",
     "dompurify": "3.5.2",
+    "ical.js": "2.2.1",
     "postal-mime": "4.2.2"
   },
   "devDependencies": {

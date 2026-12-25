@@ -2,6 +2,7 @@
 import { h, icon, button, dialog, ask, field, toast } from './dom.js';
 import { keyOf } from '../core/model.js';
 import { OWNED } from '../core/store.js';
+import { local, purge } from '../core/protection.js';
 import { clearMarks } from '../core/remind.js';
 import { areasOn, waiting } from '../mail/areas.js';
 import { validAddress } from '../mail/outbox.js';
@@ -178,7 +179,7 @@ export function createAccounts(app) {
       await clearMarks(model, account.key);
       // Where nothing can be kept, nothing lies there either.
       try {
-        if (!app.trial) localStorage.removeItem('briefhafen.onenote.' + account.key);
+        if (!app.trial) local.removeItem('briefhafen.onenote.' + account.key);
       } catch {}
     });
     app.engines.delete(account.key);
@@ -189,9 +190,10 @@ export function createAccounts(app) {
     const { model } = app;
     const list = app.accounts();
     list.forEach((a) => forget(a));
-    const locked = (rest) => (rest.length ? app.alone(rest[0].key, () => locked(rest.slice(1))) : model.clear());
+    const locked = (rest) => (rest.length ? app.alone(rest[0].key, () => locked(rest.slice(1))) : model.store.protected ? app.reset() : model.clear());
     await locked(list);
-    for (const store of [localStorage, sessionStorage]) for (const key of Object.keys(store)) if (key.startsWith('briefhafen.')) store.removeItem(key);
+    if (model.store.protected) return;
+    purge();
     app.leaving = true;
     location.reload();
   }

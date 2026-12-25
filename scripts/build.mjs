@@ -2,6 +2,7 @@
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { picture, paper } from './demo-files.mjs';
 
 process.chdir(import.meta.dirname + '/..');
@@ -42,7 +43,7 @@ if (/<\/script|<!--/i.test(script)) throw Error('Im Skript steht noch eine Endma
 
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const licences = read('THIRD_PARTY_NOTICES.md');
-for (const path of ['dompurify/LICENSE', 'postal-mime/LICENSE.txt', 'lucide-static/LICENSE'])
+for (const path of ['dompurify/LICENSE', 'postal-mime/LICENSE.txt', 'lucide-static/LICENSE', 'ical.js/LICENSE', '@noble/hashes/LICENSE', '@noble/ciphers/LICENSE'])
   if (!licences.includes(read('node_modules/' + path).trim())) throw Error('THIRD_PARTY_NOTICES.md passt nicht zu node_modules/' + path);
 const parts = {
   CSP: `default-src 'none'; script-src 'sha256-${sha(script, 'base64')}'; style-src 'unsafe-inline'; img-src data: blob: https:; connect-src https://graph.microsoft.com https://login.microsoftonline.com https://outlook.office.com https://outlook.office365.com; frame-src 'self' blob:; form-action 'none'; base-uri 'none'; object-src 'none'`,
@@ -58,7 +59,8 @@ const html = read('src/shell.html').replace(/%%(\w+)%%/g, (all, key) => {
   return parts[key];
 });
 
-const target = TEST ? '/tmp/briefhafen/index.html' : 'index.html';
+const testDir = process.env.BRIEFHAFEN_TEST_DIR || '/tmp/briefhafen';
+const target = TEST ? join(testDir, 'index.html') : 'index.html';
 if (process.argv.includes('--check')) {
   let old = '';
   try {
@@ -70,7 +72,7 @@ if (process.argv.includes('--check')) {
   }
   console.log('index.html passt zu den Quellen.');
 } else {
-  if (TEST) mkdirSync('/tmp/briefhafen', { recursive: true });
+  if (TEST) mkdirSync(testDir, { recursive: true });
   writeFileSync(target, html);
   console.log(`${target} ${Math.round(Buffer.byteLength(html) / 1024)} KB, SHA-256 ${sha(html, 'hex')}`);
 }

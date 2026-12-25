@@ -5,13 +5,13 @@ import { suggestions, answerTo, prefixed, fullDate } from './view.js';
 import { prepare, frameOf, forEditor, fromEditor, rasterUrl } from './frame.js';
 import { uid, keyOf } from '../core/model.js';
 import { fileOf } from '../core/store.js';
+import { local, tab, NOTE } from '../core/protection.js';
 import { parseAddresses, problems, validAddress, NO_COPY } from '../mail/outbox.js';
 import { safeLink, clean } from '../mail/check.js';
 import { editDialog, input, readTime } from './forms.js';
 import { wall } from '../core/times.js';
 
 const SAVE_AFTER = 1000;
-const NOTE = 'briefhafen.notiz.'; // + key of the draft, see stash()
 const OPEN = 'briefhafen.offen';
 const WIDEST = 1600;
 const PATIENCE = 2000; // less than another tab waits before it takes the draft away, see claim()
@@ -119,10 +119,10 @@ export function createCompose(app, root) {
         }
         o.release();
         o.release = lockless() ? () => {} : (await grab(d.key, { ifAvailable: true })) || (() => {});
-        sessionStorage.setItem(OPEN, d.key);
+        if (!forgets(o.model)) tab.setItem(OPEN, d.key);
         toast('Der Entwurf wurde in einem anderen Tab geändert oder gesendet. Deine Fassung liegt jetzt als eigener Entwurf daneben.', null, 20);
       }
-      localStorage.removeItem(NOTE + next.key);
+      if (!forgets(o.model)) local.removeItem(NOTE + next.key);
       Object.assign(o, { d, stored: at, error: '', out: d.state !== 'draft' });
       says();
       return !conflict;
@@ -158,7 +158,7 @@ export function createCompose(app, root) {
     d.files = d.files.map(({ blob, ...f }) => ({ ...f, here: !!blob }));
     for (const html of [d.html, d.html.replace(/<img\b[^>]*>/gi, '')])
       try {
-        return localStorage.setItem(NOTE + d.key, JSON.stringify({ ...d, html, tab: o.tab }));
+        return local.setItem(NOTE + d.key, JSON.stringify({ ...d, html, tab: o.tab }));
       } catch {}
   }
   addEventListener('pagehide', stash);
@@ -170,32 +170,34 @@ export function createCompose(app, root) {
   // Puts what a closed tab left behind back into the drafts.
   async function gather(model) {
     if (forgets(model)) return;
-    for (const name of Object.keys(localStorage).filter((k) => k.startsWith(NOTE))) {
+    for (const row of local.entries()) {
+      if (!row.item?.key.startsWith(NOTE)) continue;
       let note = null;
       try {
-        note = JSON.parse(localStorage.getItem(name));
+        note = JSON.parse(row.item.value);
       } catch {}
       // Whoever put it there, it must not keep the program from starting.
-      if (!note?.key || !Array.isArray(note.files)) continue;
+      if (!note?.key || row.item.key !== NOTE + note.key || !Array.isArray(note.files)) continue;
       if (!model.get('accounts', note.account)) {
-        localStorage.removeItem(name);
+        local.remove(row);
         continue;
       }
       const free = lockless() ? () => {} : await grab(note.key, { ifAvailable: true });
       if (!free) continue; // that tab is still alive
       const fill = (x) => ({
-        ...note,
+        ...note, state: 'draft',
         rev: (x?.rev || note.rev) + 1,
         files: note.files.map(({ here, ...f }) => (here ? x?.files.find((y) => y.id === f.id) : f)).filter(Boolean),
       });
       const mine = (x) => (x ? x.state === 'draft' && (x.rev === note.rev || (x.rev === note.rev + 1 && x.tab === note.tab)) : !note.rev);
-      const back = await model.change('drafts', note.key, (x) => (mine(x) ? fill(x) : undefined));
-      if (!back) {
-        const copy = apart(fill(model.get('drafts', note.key)));
-        await model.change('drafts', copy.key, () => copy);
-      }
-      localStorage.removeItem(name);
-      free();
+      try {
+        const back = await model.change('drafts', note.key, (x) => (mine(x) ? fill(x) : undefined));
+        if (!back) {
+          const copy = apart(fill(model.get('drafts', note.key)));
+          if (!await model.change('drafts', copy.key, () => copy)) continue;
+        }
+        local.remove(row);
+      } finally { free(); }
     }
   }
 
@@ -227,8 +229,10 @@ export function createCompose(app, root) {
     open = null;
     clearTimeout(o.timer);
     o.release();
-    localStorage.removeItem(NOTE + o.d.key);
-    if (!forgets(o.model)) sessionStorage.removeItem(OPEN);
+    if (!forgets(o.model)) {
+      local.removeItem(NOTE + o.d.key);
+      tab.removeItem(OPEN);
+    }
     delete document.body.dataset.writing;
     document.documentElement.classList.remove('typing');
     root.replaceChildren();
@@ -256,7 +260,7 @@ export function createCompose(app, root) {
   }
   // After a reload or on the way back from Microsoft the draft lies open again.
   async function reopen(model) {
-    const key = sessionStorage.getItem(OPEN);
+    const key = tab.getItem(OPEN);
     if (model.get('drafts', key)?.state !== 'draft') return;
     const free = lockless() ? () => {} : await grab(key, { signal: AbortSignal.timeout(1000) }).catch(() => null);
     if (free && !open && app.model === model) show(model.get('drafts', key), model, free);
@@ -535,7 +539,7 @@ export function createCompose(app, root) {
         d.source && quoted(d, quote))),
     );
     document.body.dataset.writing = '';
-    if (!forgets(model)) sessionStorage.setItem(OPEN, d.key);
+    if (!forgets(model)) tab.setItem(OPEN, d.key);
     app.go('compose');
     says();
     app.paint();
@@ -937,6 +941,7 @@ export function createCompose(app, root) {
     resume,
     reopen,
     gather,
+    stash,
     remove,
     save: () => (dirty() ? save() : open?.saving || Promise.resolve()),
     // Its mailbox was removed, here or in another tab.

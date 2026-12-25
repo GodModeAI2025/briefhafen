@@ -154,7 +154,7 @@ export function records(app, area, spec) {
     if (to !== undefined) e.preventDefault(), all[to]?.focus();
   });
   app.register({
-    [create]: { label: spec.newLabel, icon: 'plus', area, key: 'n', when: () => enabled(app, area).length > 0, run: () => edit(null, { filter }) },
+    [create]: { label: spec.newLabel, icon: 'plus', area, key: 'n', when: () => enabled(app, area).length > 0, run: ({ imported }) => edit(null, { filter, imported }) },
     [control('find')]: { label: name + ' suchen', icon: 'search', area, key: '/', run: () => (field.focus(), field.select()) },
     [control('edit')]: { label: 'Bearbeiten', icon: 'pen-line', area, key: 'b', when: (t) => editable(t.record), run: (t) => edit(t.record) },
     [control('delete')]: { label: 'Löschen', icon: 'trash-2', area, key: 'Delete', when: (t) => editable(t.record), run: async ({ record: r }) => {

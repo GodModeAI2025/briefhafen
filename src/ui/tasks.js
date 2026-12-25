@@ -7,6 +7,7 @@ import { plain } from './reader.js';
 import { keyOf } from '../core/model.js';
 import { wall, repeatText } from '../core/times.js';
 import { overdue, taskFromMail } from '../mail/tasks.js';
+import { exportButton } from './transfer.js';
 
 const lines = [
   ['Titel', (r) => r.title], ['Text', (r) => r.text], ['Fälligkeit', (r) => r.due && plainDay(r.due)],
@@ -80,7 +81,7 @@ export function createTasksView(app) {
     return [
       h('p', { class: overdue(t, today) ? 'urgent' : 'soft' }, detail(t, today) || 'Offen'),
       h('dl', { class: 'properties' }, fact('Liste', listOf(t)?.name), fact('Erinnerung', t.remind && fullDate(t.remind)), fact('Wiederholung', repeatText(t.repeat)), fact('Wichtigkeit', t.important && 'Wichtig'), fact('Abgeschlossen', t.doneAt && fullDate(t.doneAt)), fact('Kategorien', tags(t))),
-      t.text && plain(t.text), more,
+      t.text && plain(t.text), more, exportButton('tasks', t),
     ];
   }
   return records(app, 'tasks', {

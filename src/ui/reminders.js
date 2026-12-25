@@ -118,7 +118,8 @@ export function createReminderView(app) {
         app.paint();
         if (app.trial || !here.setting('notify', false) || window.Notification?.permission !== 'granted') return;
         try {
-          const message = new Notification('Briefhafen · ' + title(r), { body: fullDate(r.start || r.at), tag: id(r) });
+          const message = here.store.protected ? new Notification('Briefhafen', { body: 'Eine Erinnerung ist fällig.' }) :
+            new Notification('Briefhafen · ' + title(r), { body: fullDate(r.start || r.at), tag: id(r) });
           message.onclick = () => { window.focus(); message.close(); if (app.model === here) show(); };
         } catch {
           await here.set('notify', false);
@@ -148,7 +149,7 @@ export function createReminderView(app) {
         switcher.disabled = false;
       }
     };
-    return [h('label', { class: 'check' }, switcher, h('span', {}, 'Systemmeldungen mit Titel und Uhrzeit', !can && (app.trial ? ' (im Probierpostfach aus)' : ' (hier nicht verfügbar)'))), text,
+    return [h('label', { class: 'check' }, switcher, h('span', {}, app.model.store.protected ? 'Systemmeldungen ohne persönliche Angaben' : 'Systemmeldungen mit Titel und Uhrzeit', !can && (app.trial ? ' (im Probierpostfach aus)' : ' (hier nicht verfügbar)'))), text,
       h('div', { class: 'inline-actions' }, button('Fällige Erinnerungen', 'bell', () => show()), button('Wiedervorlagen', 'clock', () => show(true)))];
   }
   return { render, options };

@@ -2,7 +2,7 @@
 
 Post, Kalender, Adressbuch, Aufgaben und Notizen in einer einzigen HTML-Datei. Der Browser spricht direkt mit Microsoft 365 oder Outlook.com. EML und mbox lassen sich auch ohne Konto öffnen.
 
-**Stand 0.3.0** · Die Tests arbeiten mit nachgestellten Microsoft-Postfächern. Die Anmeldung in einem echten Mandanten, die Exchange-Freigaben und der Versand an echte Empfänger sind noch nicht erprobt. Prüfe insbesondere bei privaten Microsoft-Konten zuerst mit einer Testnachricht, ob die Mail ankommt.
+**Stand 0.4.0** · Die Tests arbeiten mit nachgestellten Microsoft-Postfächern. Die Anmeldung in einem echten Mandanten, die Exchange-Freigaben und der Versand an echte Empfänger sind noch nicht erprobt. Prüfe insbesondere bei privaten Microsoft-Konten zuerst mit einer Testnachricht, ob die Mail ankommt.
 
 **Öffentliche Vorschau** · Nutze auf GitHub Pages das Probierpostfach. Für vertrauliche Daten brauchst du eine eigene, ausschließlich für Briefhafen genutzte Webadresse oder den lokalen Start. Andere Projekte unter derselben Domain können auf denselben Browserspeicher zugreifen.
 
@@ -52,25 +52,43 @@ Schon geladene Inhalte bleiben ohne Netz lesbar. Änderungen an Terminen, Kontak
 
 Die Tasten stehen unter `?`.
 
+## Dateien mit anderen Programmen austauschen
+
+- **Termine** über „ICS-Datei öffnen“ im Kalender übernehmen. Wähle eine einzelne Veranstaltung und prüfe Zeit, Zielkalender und Inhalt im Editor. Erst „Speichern“ legt eine neue Kopie an. Gäste werden nicht übernommen. Serien, Absagen und Antworten sind hier ausgeschlossen. „Termin als ICS“ schreibt eine einzelne Kopie mit Titel, Zeit, Ort und Kennzeichen „privat“. Die Datei enthält weder Teilnehmerliste noch Beschreibung.
+- **Kontakte** über „vCard öffnen“ ansehen und gezielt anlegen. Briefhafen liest vCard 3.0 und 4.0. „vCard sichern“ schreibt eine vCard 3.0 mit geschäftlichen Kontaktdaten, allen E-Mail-Adressen und der Mobilnummer. Prüfe diese Angaben vor der Weitergabe. Privatnummern, weitere Anschriften, Geburtstag, Spitzname und Notiz sind optional.
+- **Aufgaben** über „Aufgabe als Datei“ in eine JSON-Datei im Format `arbeitsschritte/1` übernehmen. Titel, Fälligkeit, Priorität und Status reisen mit. Die Beschreibung kommt nur auf Wunsch hinzu. Die Datei enthält weder Mailverweise noch Anhänge. Das ist eine einzelne Übergabe ohne laufenden Abgleich. Der Import solcher Aufgabendateien ist in Briefhafen nicht vorgesehen.
+
+Für ICS und VCF kannst du auch eine Datei ins Fenster ziehen oder den passenden Anhang einer Mail öffnen. Ein Kalender bzw. die Kontakte müssen im gewählten Konto eingeschaltet sein. Briefhafen liest pro Datei bis zu 1.000 Einträge in UTF-8 und höchstens 2 MiB. Du übernimmst jeweils einen Eintrag. Exporte und heruntergeladene Anhänge liegen außerhalb des lokalen Kennwortschutzes.
+
 ## Was nicht geht
 
 - **IMAP, POP3 und SMTP.** Eine Webseite darf solche Verbindungen nicht aufbauen. Andere Anbieter als Microsoft bleiben deshalb außen vor.
 - **Weitere Outlook-Funktionen.** Einzelne freigegebene Ordner ohne Vollzugriff, Adressbuch und Kalender eines gemeinsamen Postfachs, Add-ins und das Bearbeiten von OneNote-Seiten fehlen.
 - **S/MIME und PGP.** Verschlüsselte Mails kann Briefhafen nicht öffnen.
-- **Ein Kennwort für die örtliche Kopie.** Siehe unten.
-- **Post im Hintergrund.** Lokaler Versand, Abgleich und Erinnerungen brauchen einen offenen Tab. Bei angehaltenen Hintergrundtabs können sie sich verspäten.
+- **Post im Hintergrund.** Lokaler Versand, Abgleich und Erinnerungen brauchen einen offenen, entsperrten Tab. Bei angehaltenen Hintergrundtabs können sie sich verspäten.
 - **Automatischer Abgleich beim Tippen.** Unfertige Texte werden nur auf deinen ausdrücklichen Wunsch ins Postfach übertragen.
 
 ## Wo deine Post liegt
 
-Geladen werden Absender, Betreff und die ersten Worte der letzten 90 Tage, wahlweise 30 oder 365, erst Posteingang, Entwürfe und Gesendet, danach die anderen Ordner. Der ganze Text einer Nachricht kommt, sobald du sie öffnest. Die geladene Post, Entwürfe und die Daten der aktivierten Bereiche liegen **unverschlüsselt** in der Datenbank dieses Browsers. Wer an dein Benutzerkonto auf dem Rechner kommt, kann es lesen, ebenso jede Erweiterung, der du Zugriff auf alle Seiten gibst.
+Geladen werden Absender, Betreff und die ersten Worte der letzten 90 Tage, wahlweise 30 oder 365, erst Posteingang, Entwürfe und Gesendet, danach die anderen Ordner. Der ganze Text einer Nachricht kommt, sobald du sie öffnest. Die lokale Kopie liegt zunächst **unverschlüsselt** im Browser. Wer Zugang zu deinem Benutzerkonto auf dem Rechner hat, kann sie lesen.
+
+### Kennwortschutz
+
+1. Wähle auf der Startseite oder unter „Einstellungen“ im Abschnitt „Dieser Browser“ die Schaltfläche „Kennwortschutz einrichten“. Das geht schon vor der ersten Anmeldung. Sobald du eigene Post öffnest, fragt Briefhafen einmal nach und merkt sich ein Nein. Die Probierdaten bleiben im Arbeitsspeicher.
+2. Sichere offene Änderungen und schließe andere Briefhafen-Tabs, auch ältere Fassungen. Gib ein eigenes Kennwort mit mindestens zwölf Zeichen ein. Bewahre den einmal gezeigten Ersatzschlüssel getrennt auf. **Ohne beide Zugangsmöglichkeiten gehen die lokalen Inhalte verloren.** Die letzte Möglichkeit „Beides verloren?“ löscht die örtlichen Daten nach Rückfrage.
+3. Bestätige erst jetzt „Schutz einschalten“. Briefhafen prüft jeden Eintrag beim Umschreiben. Bei einem Schreibfehler bleibt der vorherige Datenbestand erhalten. Nach der ersten Umstellung braucht dieser Browser mindestens Briefhafen 0.4, auch wenn du den Schutz später aufhebst.
+4. „Jetzt sperren“ in den Einstellungen sperrt die Briefhafen-Tabs dieses Browsers. Schließe vorher offene Formulare in anderen Tabs. Bei einer lokal geöffneten Datei kann die Nachricht an andere Fenster ausbleiben, besonders in Safari. Sperre sie dann einzeln. Für den Wechsel oder das Aufheben brauchst du das bisherige Kennwort oder den Ersatzschlüssel.
+
+Der Schutz umfasst die lokalen Postfächer und Bereiche, Entwürfe, Anhänge, Einstellungen, Notkopien und die Anmeldedaten im Tab. Systemmeldungen nennen dann keine persönlichen Angaben. Die Daten bei Microsoft ändern sich dadurch nicht. Während die Seite entsperrt ist, kann Schadsoftware mitlesen. Auch nach einer erfolgreichen Umstellung können frühere Datenreste auf der Festplatte liegen.
+
+### Verbindungen und Aufbewahrung
 
 - Verbindungen gibt es nur zu Microsoft: `graph.microsoft.com`, `login.microsoftonline.com` und für große Anhänge `outlook.office.com` und `outlook.office365.com`. Eine Regel in der Seite (Content Security Policy) sperrt alle anderen. Bilder aus dem Netz sind die Ausnahme, und die lädst du selbst. Der Absender kann daran sehen, dass du die Mail geöffnet hast.
 - Es gibt keine Statistik und keine Fehlerberichte.
-- Dein Kennwort sieht Briefhafen nie. Der Schlüssel, den Microsoft nach der Anmeldung ausstellt, liegt im Tab und verschwindet mit ihm.
-- Browser räumen auf. Safari löscht die Daten einer Webseite, die sieben Tage nicht benutzt wurde, andere bei knappem Platz. Post, die bei Microsoft liegt, kommt beim nächsten Abgleich wieder, ein nicht gesendeter Entwurf nicht.
+- Dein Microsoft-Kennwort gibst du ausschließlich bei Microsoft ein. Briefhafen legt die erteilte Anmeldung im Sitzungsspeicher des Tabs ab. Das örtliche Kennwort bleibt auf deinem Gerät.
+- Browser können Websitedaten entfernen. Post, die bei Microsoft liegt, kommt beim nächsten Abgleich wieder. Ein nur lokal gespeicherter Entwurf kann verloren gehen. Sichere wichtige Inhalte vor dem Löschen von Cookies oder Websitedaten. Ein Ersatzschlüssel allein stellt gelöschte Daten nicht wieder her.
 - In einem privaten Fenster ist nach dem Schließen alles weg.
-- **Als Datei geöffnet ist deine Post schlecht geschützt.** Chrome, Edge und Safari geben allen Seiten, die du von der Platte öffnest, denselben Speicher. Eine Datei aus einem Anhang, die als Seite läuft, könnte dort alles lesen und löschen, was Briefhafen gesichert hat. Dazu muss sie nicht HTML heißen, in Safari reicht der Name einer Word-Datei. Firefox trennt das ab Werk. Mit `npm start` oder unter einer eigenen Adresse mit `https` gibt es das Problem nicht.
+- **Für vertrauliche Post eine eigene Webadresse verwenden.** Lokal geöffnete Seiten können sich je nach Browser den Speicher teilen. Eine als Seite geöffnete fremde Datei könnte dort Daten löschen oder ungeschützte Inhalte lesen. Nutze `npm start` oder eine eigene Adresse mit `https`, die ausschließlich Briefhafen dient.
 - Die Datei auf der Platte und die Seite unter einer Webadresse haben getrennte Speicher.
 - „Alles Örtliche löschen“ in den Einstellungen räumt vollständig auf. Bei Microsoft ändert das nichts.
 
@@ -90,7 +108,7 @@ npm run test:ui                  # alles in drei Browsern
 npm start                        # http://localhost:8317/ für die Anmeldung
 ```
 
-Der Browsertest kennt drei Schalter: `BROWSERS=firefox` nimmt nur diesen Browser, `STEPS="^Zwei Tabs"` nur passende Abschnitte, `SHOTS=/tmp/bilder` legt Bildschirmfotos ab. Er spielt Microsoft selbst und schickt keine Anfrage hinaus.
+Mit `BROWSERS=firefox` läuft der Test in einem einzelnen Browser. `STEPS="^Zwei Tabs"` wählt Fälle nach Namen aus. `SHOTS=/tmp/bilder` legt Bildschirmfotos ab. Der Test bildet Microsoft lokal nach. Die drei Prüfungen für den Umstieg von 0.1, 0.2 und 0.3 holen die ausgelieferten Dateien aus dem Git-Verlauf. Fehlen diese Stände etwa in einer ZIP-Datei, meldet der Test die ausgelassenen Fälle.
 
 Wie alles zusammenhängt und warum, steht im [Bauplan](docs/Bauplan.md). `index.html` ist gebaut und wird nicht von Hand geändert.
 
@@ -98,4 +116,4 @@ Wie alles zusammenhängt und warum, steht im [Bauplan](docs/Bauplan.md). `index.
 
 Der Funktionsumfang orientiert sich an [MailCraft](https://github.com/UCSLabs/mailcraft) (MIT oder Apache 2.0). Briefhafen ist ein eigenes Projekt und wird von UCS Labs weder herausgegeben noch unterstützt. Code ist nicht übernommen, Näheres in [HERKUNFT.md](HERKUNFT.md). Mit Microsoft hat Briefhafen nichts zu tun, außer dass es dessen öffentliche Schnittstelle benutzt.
 
-Eingebaut sind DOMPurify, postal-mime und Zeichen aus Lucide, ihre Lizenzen stehen in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Eingebaut sind DOMPurify, postal-mime, ical.js, @noble/ciphers, @noble/hashes, Zeichen aus Lucide und die Windows-Zeitzonen aus Unicode CLDR. Die Lizenzen stehen in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

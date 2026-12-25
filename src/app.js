@@ -1,5 +1,6 @@
 // Start, state, commands, keys and the clock for syncing. The views get "app" and read everything from it.
 import { browserStore, memoryStore } from './core/store.js';
+import { local, marked, CLOSED } from './core/protection.js';
 import { createModel, keyOf, ROLES } from './core/model.js';
 import { createActions } from './core/actions.js';
 import { createChanges, one, shown } from './core/jobs.js';
@@ -19,7 +20,9 @@ import { createReader, maySave } from './ui/reader.js';
 import { createCompose } from './ui/compose.js';
 import { createAccounts } from './ui/accounts.js';
 import { createSettings } from './ui/settings.js';
+import { offer, unlock } from './ui/protection.js';
 import { check, editDialog, input, words } from './ui/forms.js';
+import { exchangeArea, openExchange } from './ui/transfer.js';
 import { createCalendarView } from './ui/calendar.js';
 import { registerEvents } from './ui/events.js';
 import { createContactsView } from './ui/contacts.js';
@@ -125,14 +128,86 @@ const box = (model, more) => {
   return { model, actions: createActions(model, { wake }), changes, remind: createReminders(model, { changes }), engines: new Map(), trial: false, graph: null, ...more };
 };
 let real = null;
+const locks = new BroadcastChannel(NAME + '.sperren');
+const reload = () => location.reload();
+function suspend(text, restart = false) {
+  if (app.stopped) return;
+  app.stopped = app.leaving = true;
+  document.title = 'Briefhafen';
+  document.body.style.display = 'none';
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  real?.model.store.close?.();
+  for (const t of [alarm, ticking, waking]) clearTimeout(t);
+  const again = button('Neu laden', null, reload, { class: 'main' });
+  document.body.replaceChildren(h('main', { class: 'suspended' }, h('h1', {}, 'Briefhafen'), h('p', { role: 'status' }, text), again));
+  document.body.style.display = '';
+  again.focus();
+  if (restart) reload();
+}
+const ownWork = () => app.unsafe() || underway() || inviting() || [...(real?.engines.values() || [])].some(e => e.running);
+app.lock = async () => {
+  if (app.unsafe()) throw Error('Sichere zuerst den offenen Entwurf oder warte, bis alle Anhänge gelesen sind.');
+  await app.compose.save();
+  locks.postMessage('sperren');
+  suspend('Briefhafen ist gesperrt.', true);
+};
+app.reset = async () => {
+  app.switching = true;
+  try {
+    await app.model.store.reset();
+    suspend('Die lokalen Daten wurden gelöscht.', true);
+  } catch {
+    suspend('Die Daten konnten nicht vollständig zurückgesetzt werden. Schließe andere Tabs und lade neu.');
+  }
+};
+locks.onmessage = ({ data }) => {
+  if (data !== 'sperren' || !real?.model.store.protected || app.stopped) return;
+  if (app.trial) return real.model.store.close();
+  app.compose.stash();
+  suspend('In einem anderen Tab wurde Briefhafen gesperrt.', true);
+};
+app.rewrite = async (bundle) => {
+  const { model } = app;
+  const store = model.store;
+  if (app.stopped || store.closed) throw Error(CLOSED);
+  if (ownWork()) throw Error('Warte, bis Abgleich und Versand beendet und alle Entwürfe gesichert sind.');
+  await compose.save();
+  const broken = store.damaged;
+  if (!broken.size) await compose.gather(model);
+  else if (!await dialog({
+    title: 'Beschädigte Einträge',
+    body: h('p', {}, 'Nicht lesbare Einträge im lokalen Speicher: ' + broken.size + '. Nur beim Fortfahren werden sie unwiderruflich entfernt. Alle lesbaren Einträge bleiben erhalten.'),
+    buttons: [{ label: 'Abbrechen', value: 0 }, { label: 'Beschädigte Einträge löschen', danger: true, wait: true }],
+  })) return false;
+  if (ownWork() || app.stopped || store.closed) throw Error('Der Speicher ist gerade in Benutzung. Versuche es nach dem Abgleich erneut.');
+  app.switching = true;
+  try {
+    await store.changeProtection(bundle, broken, model.all('drafts'));
+    suspend(bundle ? 'Der Kennwortschutz ist aktiv.' : 'Der Kennwortschutz ist aufgehoben.', true);
+  } catch (e) {
+    if (!store.closed) throw e;
+    const hint = bundle && !e.committed ? ' Der eben gezeigte Ersatzschlüssel gilt nicht.' : '';
+    suspend((e.held || e.committed || /Notkopie/.test(e.message) ? e.message : 'Die Umstellung wurde abgebrochen. Der bisherige Stand gilt weiter.') + hint);
+  } finally { app.switching = false; }
+};
 async function openReal() {
+  if (real?.model.store.closed) return suspend(CLOSED, true);
   if (!real) {
     let model;
     try {
-      const store = await browserStore(NAME);
+      const store = await browserStore(NAME, 10000, {
+        unlock,
+        busy: () => app.trial || ownWork() || app.switching || app.compose.active() || !!document.querySelector('dialog[open]'),
+        changed: () => suspend(CLOSED),
+        damaged: (n) => notice('damage', 'Beschädigte Einträge im lokalen Speicher: ' + n + '. Die übrigen bleiben lesbar. In den Einstellungen kannst du beim Kennwortwechsel die beschädigten entfernen.'),
+      });
       model = createModel(store, { channel: new BroadcastChannel(NAME) });
       await model.load();
     } catch (e) {
+      if (e.stop || marked() || model?.store.protected) {
+        model?.store.close?.();
+        return suspend(e.stop && !(e instanceof DOMException) ? e.message : 'Der geschützte Speicher konnte nicht geöffnet werden. Prüfe, ob der Browser Daten speichern darf.');
+      }
       model = createModel(memoryStore());
       await model.load();
       // Everything is still there, only an old tab stands in the way.
@@ -230,7 +305,7 @@ const noteCalls = (key) => {
   return {
     get() {
       try {
-        return JSON.parse(localStorage.getItem(name)) || [];
+        return JSON.parse(local.getItem(name)) || [];
       } catch {
         return own;
       }
@@ -238,7 +313,7 @@ const noteCalls = (key) => {
     set(list) {
       own = list;
       try {
-        localStorage.setItem(name, JSON.stringify(list));
+        local.setItem(name, JSON.stringify(list));
       } catch {}
     },
   };
@@ -254,6 +329,7 @@ calls.onmessage = ({ data }) => {
 const alone = (key, work, trial = app.trial) => (trial || !navigator.locks ? work() : navigator.locks.request(NAME + '.sync.' + key, work));
 async function syncOne(key, quick) {
   const { model, trial, graph } = app;
+  if (!model || app.stopped || app.switching || model.store.damaged?.size) return;
   if (!model.get('accounts', key)) return;
   const e = engine(key);
   if (!trial) calls.postMessage(key);
@@ -306,7 +382,7 @@ async function syncOne(key, quick) {
   return e.running;
 }
 const online = () => accounts().filter((a) => a.kind === 'graph');
-const sync = (quick = false) => Promise.all(online().map((a) => syncOne(a.key, quick)));
+const sync = (quick = false) => Promise.all(!app.model || app.stopped ? [] : online().map((a) => syncOne(a.key, quick)));
 let waking = 0;
 function wake() {
   clearTimeout(waking);
@@ -367,7 +443,10 @@ addEventListener('beforeunload', (e) => {
   if (!app.leaving && (unsafe() || underway() || inviting())) e.preventDefault();
 });
 // Coming back from Microsoft with the back button may wake this page as it was.
-addEventListener('pageshow', () => (app.leaving = false));
+addEventListener('pageshow', (e) => {
+  if (e.persisted && (marked() || real?.model.store.protected)) return suspend(CLOSED, true);
+  if (!app.stopped) app.leaving = false;
+});
 
 let ticking = 0;
 function clock() {
@@ -383,7 +462,7 @@ document.addEventListener('visibilitychange', () => {
   clock();
 });
 // Safari shares the store between windows opened from a file, but not the messages about changes.
-if (location.protocol === 'file:') addEventListener('focus', () => real?.model.load());
+if (location.protocol === 'file:') addEventListener('focus', () => !app.stopped && !app.switching && real?.model.load());
 
 const body = async (m) => {
   if (m.local) return { files: [], ...app.model.get('drafts', m.id) };
@@ -393,6 +472,10 @@ const source = async (m) => (account(m)?.kind === 'graph' ? engine(m.account).sy
 
 // ---- mail files ----
 async function openFiles(files) {
+  if (files.some((f) => exchangeArea(f.name))) {
+    if (files.length !== 1) throw Error('Öffne Kalenderdateien und Visitenkarten bitte jeweils einzeln.');
+    return openExchange(app, exchangeArea(files[0].name), files[0]);
+  }
   if (app.trial) await openReal();
   const { model } = app;
   const place = (id, name, role, parent = '') => ({ key: keyOf(FILES, id), account: FILES, id, name, role, parent, unread: 0, total: 0, local: true });
@@ -888,6 +971,7 @@ function openMessage() {
 
 // ---- notices ----
 function notice(id, text, action) {
+  if (app.stopped) return;
   quiet(id);
   $('#notices').append(
     h('div', { class: 'notice', dataset: { notice: id }, role: id === 'trial' ? 'note' : 'alert' }, h('span', {}, text), action && button(action.label, null, () => attempt(action.run)), id !== 'trial' && iconButton('Hinweis schließen', 'x', () => quiet(id))),
@@ -901,6 +985,7 @@ addEventListener('unhandledrejection', (e) => report(e.reason));
 
 // ---- keys ----
 function onKey(e) {
+  if (app.stopped || !app.model) return;
   if (e.defaultPrevented || document.querySelector('dialog[open],.menu') || $('#work').hidden) return;
   const at = e.target.closest ? e.target : document.body;
   if (at.closest('input:not([type=checkbox]),textarea,select,[contenteditable=""],[contenteditable=true]')) return;
@@ -972,6 +1057,7 @@ let pressed = 0;
 addEventListener('pointerdown', () => (pressed = performance.now() + 1000), true);
 for (const end of ['pointerup', 'pointercancel', 'dragend']) addEventListener(end, () => (pressed = 0), true);
 function paint() {
+  if (!app.model || app.stopped || app.switching) return;
   asked ||= requestAnimationFrame(() => {
     asked = 0;
     performance.now() < pressed ? paint() : draw();
@@ -981,11 +1067,13 @@ app.paint = paint;
 dark.addEventListener('change', paint);
 narrow.addEventListener('change', paint);
 function draw() {
+  if (app.stopped || app.switching) return;
   const root = document.documentElement;
   root.dataset.theme = app.model.setting('theme', '');
   root.dataset.density = app.model.setting('density', '');
   compose.stray();
   const none = !accounts().length;
+  offer(app, none);
   $('#start').hidden = !none;
   $('#work').hidden = none;
   // The last mailbox with areas is gone, taken out in another tab as well. Files have only the mail.
@@ -1001,7 +1089,7 @@ function draw() {
   const f = folder();
   const n = f && !HIDDEN.includes(f.role) ? count(f).unread : 0;
   const name = app.here !== 'mail' ? AREAS[app.here].name : f && nameOf(f);
-  document.title = alert + (n ? '(' + n + ') ' : '') + (name ? name + ', ' : '') + 'Briefhafen';
+  document.title = app.model.store.protected ? 'Briefhafen' : alert + (n ? '(' + n + ') ' : '') + (name ? name + ', ' : '') + 'Briefhafen';
   widths();
   folders.render();
   if (app.here !== 'mail') return place().render();
@@ -1011,7 +1099,7 @@ function draw() {
 const READER = 440;
 const WIDTH = { folders: [180, 236, 340], list: [280, 392, 620] };
 let dragged = null;
-addEventListener('resize', () => app.model && !$('#work').hidden && widths());
+addEventListener('resize', () => app.model && !app.stopped && !$('#work').hidden && widths());
 function widths() {
   const saved = app.model.setting('widths', {});
   // The message keeps enough room for its buttons, whatever the other two were pulled to.
@@ -1065,9 +1153,12 @@ if (TEST) window.briefhafen = { app, trialGraph };
 const refused = (key, area, why) => notice('login', `${AREAS[area].name} bleibt ausgeschaltet, die Post läuft weiter. ${why}`, { label: 'Noch einmal', run: () => (quiet('login'), areaOn(key, area)) });
 async function begin() {
   // Takes the answer of a Microsoft sign-in out of the address before anything else runs. Waiting for it comes later.
-  const answer = finish().then((account) => ({ account }), (error) => ({ error }));
-  history.replaceState(null, '');
+  const hash = location.hash;
+  if (new URLSearchParams(hash.slice(1)).has('state')) history.replaceState(null, '', location.pathname);
+  else history.replaceState(null, '');
   await openReal();
+  if (app.stopped || real.model.store.damaged?.size) return;
+  const answer = finish({ hash, clean: () => {} }).then((account) => ({ account }), (error) => ({ error }));
   const { model, engines } = real;
   await compose.gather(model);
   await compose.reopen(model);

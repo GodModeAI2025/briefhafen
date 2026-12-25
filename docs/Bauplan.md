@@ -1,4 +1,4 @@
-# Bauplan für Briefhafen 0.3
+# Bauplan für Briefhafen 0.4
 
 Der Unterbau in `src/core` und `src/mail` steht und ist getestet. Dieser Plan beschreibt die Oberfläche und den Bau zur einen Datei. Wo er falsch oder unklug ist, gilt die kleinste sinnvolle Abweichung, und sie wird hier eingetragen.
 
@@ -299,3 +299,47 @@ Die [Frei/Gebucht-Abfrage](https://learn.microsoft.com/en-us/graph/outlook-get-f
 ### Umstieg
 
 Die Datenbank bleibt auf Version 2. `tests/ui.mjs` lädt die ausgelieferte Seite aus `593deb2` und die neue Produktivdatei unter derselben Adresse. Der alte Tab bleibt offen. Beide bearbeiten nacheinander einen Entwurf mit Anhang. Der Test vergleicht Signatur und Dateiinhalt und prüft, dass keine Mail versendet wird. Die Nachbildung des Dienstes verwendet ausschließlich erfundene Konten.
+
+## Änderungen in 0.4
+
+### Kalender, Visitenkarten und Aufgaben
+
+[ical.js](https://github.com/kewisch/ical.js) ist mit Version 2.2.1 samt Lizenz in der Seite eingebaut. Die Bibliothek behandelt unter anderem Fortsetzungszeilen und das Maskieren von Trennzeichen. `src/mail/transfer.js` übernimmt nur die zulässigen Angaben aus einem ausgewählten Datensatz. `src/ui/transfer.js` führt Dateiauswahl, Drag-and-drop und Anhänge in dieselbe Prüfung. Der vorhandene Editor zeigt eine Kopie. Erst das Speichern legt einen normalen Auftrag an. Eine Einladung aus einer Datei erzeugt weder eine Antwort noch neue Gäste.
+
+Bei [iCalendar](https://www.rfc-editor.org/rfc/rfc5545) ist das Ende eines ganztägigen Termins exklusiv. Intern reicht ein Termin einschließlich bis zum letzten angezeigten Tag. Für Tagesdauern gilt der lokale Kalendertag, auch bei einer Zeitumstellung. Ein Wert ohne Zone gilt am Ort des Imports. Für bekannte Zonen verwendet Briefhafen die vorhandene Zuordnung zwischen Windows und IANA und die Zeitregeln des Browsers. Eigene Definitionen aus `VTIMEZONE` werden nicht ausgeführt. Eine nicht zuordenbare Zone, eine Lücke in der Ortszeit, Serien und Absagen führen zu einem Hinweis. Der Export enthält nur ein Vorkommen und verwendet bei Uhrzeiten UTC.
+
+[Visitenkarten](https://www.rfc-editor.org/rfc/rfc6350) werden in den Fassungen 3.0 und 4.0 mit UTF-8 gelesen. Die Ausgabe verwendet 3.0. Abgesehen von sichtbaren Kontaktangaben werden keine fremden Eigenschaften, externen Bilder oder eingebetteten Dateien weitergereicht. Die Obergrenzen von 2 MiB, 30.000 Zeilen und 1.000 Einträgen gelten vor der Übernahme. Bei mehreren Einträgen zeigt der Dialog auch die Zahl der ausgelassenen und den ersten Grund an.
+
+Die Ausgabe `arbeitsschritte/1` gibt einer synchronisierten Aufgabe eine stabile, aus der Quellkennung abgeleitete ID. Ohne Auftrag verlässt nichts die App. Bis zu 180 Zeichen im Titel und 8.000 Zeichen in der optionalen Beschreibung sowie ein Fälligkeitsjahr von 2000 bis 2099 sind zwischen den getesteten Empfängern austauschbar. Zu lange Werte lösen eine Meldung aus. Ein geänderter Status behält dieselbe ID. Dateien sind lesbar, enthalten weder Zugangsschlüssel noch die interne Microsoft-Kennung und stellen keine laufende Synchronisierung her.
+
+Als Gegenprobe erzeugte Apples `CNContactVCardSerialization` eine vCard mit erfundenen Daten. In Chrome, Firefox und WebKit übernahm das Probierpostfach diese Datei und gab je eine kurze und eine vollständige Fassung aus. Die Apple-Bibliothek konnte alle sechs Dateien wieder einlesen. `tests/transfer.test.mjs` prüft auch den Fall mehrerer `type`-Angaben auf derselben Zeile. So bleiben Mobiltelefon, private Nummer und Anschriften zugeordnet.
+
+### Freiwilliger Kennwortschutz im Browser
+
+Die Darstellung und die Postfachlogik arbeiten weiter mit denselben Datensätzen. `src/core/store.js` übersetzt beim Lesen und Schreiben. Das Probierpostfach bleibt im Arbeitsspeicher. Solange der Schutz aus bleibt, nutzen 0.2, 0.3 und 0.4 dieselbe Version 2 der Datenbank. Die erste bewusste Umstellung erhöht die Version. Ab dann wäre eine Fassung, die den Schutz nicht kennt, als Schreiber ungeeignet.
+
+| Speicherweg | Verhalten bei eingeschaltetem Schutz |
+| --- | --- |
+| IndexedDB | Alle 15 Tabellen einschließlich Konten, Texten, Anhängen, Entwürfen, Aufträgen und Einstellungen werden pro Datensatz verpackt. Die Schlüssel im Index zeigen weder Adresse noch Dateinamen. Zusammengehörige Nachrichtentexte bleiben als Gruppe eines Kontos löschbar. |
+| Sitzung des Tabs | Anmeldevorgang, Anmeldedaten pro Postfach und zuletzt geöffneter Entwurf werden geschützt. Der Rückgabewert der Anmeldung verschwindet sofort aus der Adresszeile. Der Austausch mit Microsoft wartet auf die Entsperrung. |
+| localStorage | Notkopie eines Entwurfs und OneNote-Zähler lassen sich synchron schützen. Die Seite kann beim Schließen nicht zuverlässig auf eine neue Datenbanktransaktion warten. Der Merker `briefhafen.protected` enthält nur den Schutzstatus. |
+| Browseroberfläche | Neutraler Seitentitel und Systemmeldungen ohne Betreff, Namen oder Terminzeit. Auch einzelne Eingabefelder, Auswahllisten und Textbereiche erhalten `autocomplete="off"`. |
+| Exporte | Auf ausdrücklichen Wunsch entstehen lesbare Dateien. Der Schutz der örtlichen Datenbank erstreckt sich nicht auf Downloads oder Daten bei Microsoft. |
+
+`src/core/schutz.js` übernimmt den vorhandenen Kennwortbaustein unverändert. [Noble Hashes](https://github.com/paulmillr/noble-hashes) und [Noble Ciphers](https://github.com/paulmillr/noble-ciphers) sind mit Version 2.5.0 fest eingebunden. Argon2id verwendet 64 MiB, drei Durchgänge und Parallelität eins. Kennwort und Ersatzschlüssel öffnen je eine Hülle um denselben zufälligen Datenschlüssel. AES-256-GCM bindet jeden Eintrag über den Zusatztext an Tabelle und Platz. Für die Indexnamen nutzt `src/core/protection.js` HKDF und HMAC-SHA-256 über die Bibliothek. Ein Wechsel erzeugt einen neuen Schlüssel und verpackt alle Daten erneut. Der Schutz lässt Anzahl, Gruppierung und Größen der Einträge erkennen.
+
+`src/core/upgrade.js` verwendet eine [Versionsänderung der Datenbank](https://developer.mozilla.org/en-US/docs/Web/API/IDBOpenDBRequest/upgradeneeded_event). Der Dialog zeigt zuerst den Ersatzschlüssel. Erst die Bestätigung startet das Umschreiben. Ältere Blob-Anhänge werden vorher bei der passenden Entwurfsrevision eingelesen. In der Transaktion erfolgen nur synchrone Umwandlungen und Datenbankzugriffe. Vor dem Einfügen wird jeder geschützte Eintrag erneut geöffnet und verglichen. Erst nach erfolgreichem Abschluss und erneut geprüftem Kopf wird auch die Sitzung umgestellt. Steht noch eine Notkopie aus, unterbleibt die Umstellung. Misslingt die Ablage eines Sitzungsschlüssels, ist eine neue Microsoft-Anmeldung möglich.
+
+Andere Fenster schließen die Verbindung bei einer [Versionsänderung](https://developer.mozilla.org/en-US/docs/Web/API/IDBDatabase/versionchange_event) und verlangen ein Neuladen. Bei offenen Arbeiten dürfen sie blockieren. Eine zu lange blockierte Umstellung wird auch nach dem späteren Schließen des anderen Fensters nicht ausgeführt. Die Sperre schließt die Datenbank, verwirft den Schlüssel und entfernt die Ansicht vor dem Neuladen. Ein fehlender Kopf oder ein nicht verfügbarer geschützter Speicher stoppt den Start. Bei einem beschädigten Eintrag bleiben andere Einträge lesbar. Erst nach einer gesonderten Bestätigung kann ein Kennwortwechsel die als beschädigt erkannten Einträge entfernen.
+
+`tests/protection.mjs` und `tests/protection.test.mjs` prüfen unter anderem Abbruch, Speicherfehler, frühere Anhänge, Entwürfe beim Schließen, Versionsvergleich, eine langsame Serverantwort beim Sperren und die Wiederherstellung. Der Umstieg von 0.3 in `tests/ui.mjs` verwendet die ausgelieferte Datei aus `55d8691` sowie die aktuelle Produktivdatei. Alle verwendeten Postfächer und Anmeldeantworten sind synthetisch. Für eine Prüfung von Browserprofilen nur eigens erzeugte Testprofile mit künstlichen Werten verwenden. Nach bereits im Klartext gespeicherten Inhalten kann es auf dem Datenträger weiterhin Reste geben.
+
+### Schreiben mit Bildschirmtastatur
+
+In der schmalen Ansicht richtet sich das Schreibfenster nach `visualViewport`. Solange die Tastatur den Bildschirm verkleinert, stehen die Werkzeuge direkt über den Tasten. Die Kennzeichnung „Probierpostfach“ bleibt beim Speicherstatus sichtbar. Der große Hinweis, die Einladung zum Kennwortschutz und die Erinnerungsleiste erscheinen wieder, sobald die Tastatur schließt. Fehlermeldungen sind von dieser Regel ausgenommen.
+
+Der Fall „Schreiben schmal“ in `tests/ui.mjs` verändert Höhe und Versatz des sichtbaren Ausschnitts, prüft die Schreibmarke und stellt die Ausgangshöhe wieder her. Zur Gegenprobe in Safari auf dem iPhone 16 im Simulator im Probierpostfach eine Nachricht öffnen, „test“ einzeln in den Betreff tippen und die Wolke zum Sichern berühren. Eingabe und Wolke bleiben erreichbar. Die Rückfrage erscheint, ohne etwas zu versenden.
+
+### Gegenprobe mit Microsoft Graph
+
+Für 0.4 wurden die Zugriffe aus ausgewählten Browserfällen zusätzlich mit den [öffentlichen Metadaten von Microsoft Graph](https://learn.microsoft.com/en-us/graph/use-the-api) unter `https://graph.microsoft.com/v1.0/$metadata` verglichen. Die Stichprobe umfasste 55 Kombinationen aus HTTP-Methode und Pfad. Geprüft wurden bekannte Pfadbestandteile, ausgewählte Felder und die Namen der gesendeten Eigenschaften. Bei Listen genügte das erste Element. Bei Aktionsparametern galt die Schreibweise aus den Beispielen zu [Frei/Gebucht](https://learn.microsoft.com/en-us/graph/api/calendar-getschedule?view=graph-rest-1.0) und [vorläufigen Zusagen](https://learn.microsoft.com/en-us/graph/api/event-tentativelyaccept?view=graph-rest-1.0). Das prüft weder die Freigabe einer Methode für ein Konto noch die Annahme konkreter Werte oder die Zustellung. Alle Postfächer und Antworten im Test waren nachgestellt.

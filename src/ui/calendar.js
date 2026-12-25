@@ -7,6 +7,7 @@ import { FULL, agenda, bars, clockText, dayColumn, dayText, daysText, halfHour, 
 import { keyOf } from '../core/model.js';
 import { addDays, addMonths, dayOf, dayStart, ianaZone, instant, localZone, monthDays, monthOf, repeatText, wall, week, weekNumber } from '../core/times.js';
 import { safeLink } from '../mail/check.js';
+import { importButton, exportButton } from './transfer.js';
 
 const MODES = { day: ['Tag', 't'], week: ['Woche', 'w'], month: ['Monat', 'm'], list: ['Liste', 'l'] };
 const STRETCH = 28; // days the list shows at first, and as many more each time
@@ -372,7 +373,7 @@ export function createCalendarView(app) {
   const date = h('input', { type: 'date', onchange: () => date.value && (jump(date.value), document.body.dataset.pane === 'folders' && app.back()) });
   const groups = h('div');
   const leap = h('label', { class: 'jump' }, h('span', {}, 'Gehe zum'), date);
-  side.append(leap, groups);
+  side.append(leap, importButton(app, 'calendar'), groups);
   let sided = '';
   function drawSide(homes) {
     leap.hidden = !homes.length;
@@ -455,6 +456,7 @@ export function createCalendarView(app) {
         e.remind !== null && e.remind !== undefined && fact('bell', 'Erinnerung', h('p', {}, 'Erinnerung ' + before(e.remind))),
         shows.length > 0 && fact('eye', 'Anzeige', h('p', {}, shows.join(', '))),
         e.files && fact('paperclip', 'Anhänge', h('p', {}, 'Hat Anhänge. Öffnen lassen sie sich nur in Outlook.'))),
+      !e.cancelled && exportButton('calendar', e),
       h('div', { class: 'card-text' }, text.nodes),
       e.link && h('p', { class: 'elsewhere' }, h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, 'In Outlook öffnen', icon('external-link')))));
     sheet.scrollTop = scrollTop;

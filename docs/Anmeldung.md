@@ -59,6 +59,8 @@ Zum Weitergeben:
 
 In Briefhafen „Microsoft-Konto verbinden“ öffnen, Client-ID und Mandant eintragen, „Bei Microsoft anmelden“. Kennwort und zweiter Faktor laufen ganz auf der Seite von Microsoft. Danach landest du wieder in Briefhafen, und der Abgleich beginnt. Für ein zweites Postfach den Schritt in den Einstellungen wiederholen, Client-ID und Mandant stehen dann schon da.
 
+Mit [örtlichem Kennwortschutz](../README.md#kennwortschutz) erscheint nach der Rückkehr zuerst „Briefhafen entsperren“. Verwende dort nur dein selbst gewähltes lokales Kennwort oder den Ersatzschlüssel. Der Anmeldecode wartet im Arbeitsspeicher, bis du entsperrst. Wenn du zwischendurch neu lädst oder die Anmeldung abläuft, starte die Verbindung erneut.
+
 Die Anmeldung gehört zu dem Tab, in dem du sie gemacht hast. Schließt du ihn, ist sie weg. Die geladenen Mails bleiben lesbar, zum Abgleichen und Senden drückst du auf „Verbinden“. In einem Tab, der offen bleibt, hält sie 24 Stunden, länger erlaubt Microsoft es Webseiten nicht. Ein offener Entwurf ist vor jedem Weg zur Anmeldung gesichert und liegt danach wieder da.
 
 ## Wenn es nicht klappt

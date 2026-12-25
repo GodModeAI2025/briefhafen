@@ -5,6 +5,7 @@ import { avatar } from './list.js';
 import { matches } from '../mail/contacts.js';
 import { plainDay } from './days.js';
 import { plain } from './reader.js';
+import { importButton, exportButton } from './transfer.js';
 
 const title = (c) => c.name || c.firm || c.emails?.[0]?.address || 'Ohne Namen';
 const join = (...values) => values.filter(Boolean).join(' · ');
@@ -18,10 +19,10 @@ const lines = [
 ];
 
 export function createContactsView(app) {
-  async function edit(record, { mail, filter } = {}) {
+  async function edit(record, { mail, filter, imported } = {}) {
     const homes = enabled(app, 'contacts');
     const mailbox = accountPicker(homes, record?.account || mail?.account || filter?.slice(8));
-    const c = record || (mail ? { name: mail.from.name, emails: [mail.from] } : {});
+    const c = record || imported || (mail ? { name: mail.from.name, emails: [mail.from] } : {});
     const save = saveRecord(app, 'contacts', record);
     const name = input(c.name);
     const first = input(c.first);
@@ -39,8 +40,9 @@ export function createContactsView(app) {
     const note = areaText(c.note, 3);
     const cats = categories(c);
     const key = await editDialog({
-      title: record ? 'Kontakt bearbeiten' : 'Neuer Kontakt', focus: mail ? name : first,
+      title: record ? 'Kontakt bearbeiten' : imported ? 'Kontakt aus vCard' : 'Neuer Kontakt', focus: mail ? name : first,
       body: [
+        imported && h('p', {}, 'Prüfe die Angaben und das Postfach. Speichern legt einen neuen Kontakt an. Bilder und Internetlinks werden ausgelassen.'),
         !record && field('Postfach', mailbox),
         pair(field('Vorname', first), field('Nachname', last)),
         pair(field('Anzeigename', name, 'Leer lassen für Vor- und Nachname'), field('Spitzname', nick)),
@@ -86,12 +88,13 @@ export function createContactsView(app) {
       h('dl', { class: 'properties' }, fact('Mobil', c.phones?.mobile && telephone([c.phones.mobile])),
         fact('Geschäftlich', telephone(c.phones?.business)), fact('Privat', telephone(c.phones?.home)),
         places.map(([k, label]) => fact(label, address(c[k]))), fact('Geburtstag', c.birthday && plainDay(c.birthday)), fact('Kategorien', tags(c))),
-      c.note && plain(c.note),
+      c.note && plain(c.note), exportButton('contacts', c),
     ];
   }
   return records(app, 'contacts', {
     one: 'Kontakt', newLabel: 'Neuer Kontakt', all: 'Alle Kontakte', symbol: 'users', empty: 'Wähle einen Kontakt aus.',
     title, draw, match: matches, lines, edit, order: (a, b) => title(a).localeCompare(title(b), 'de'),
+    side: (homes) => homes.length ? [importButton(app, 'contacts')] : [],
     badge: (c) => avatar({ name: title(c), address: c.emails?.[0]?.address }),
     sub: (c) => join(c.firm !== c.name && c.firm, c.emails?.[0]?.address || phones(c)),
     groups: (all) => [...new Set(all.flatMap((c) => c.categories || []))].sort().map((tag) => ({ key: 'tag:' + tag, label: tag, icon: 'flag', test: (c) => c.categories?.includes(tag) })),

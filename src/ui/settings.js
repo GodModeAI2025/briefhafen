@@ -1,6 +1,7 @@
 // Every choice counts at once, there is nothing to confirm.
 import { h, icon, button, dialog, size } from './dom.js';
 import { avatar } from './list.js';
+import { controls } from './protection.js';
 import { manageFolders, manageRules, manageReplies } from './mailbox.js';
 
 export function createSettings(app, { turn, shared, remove, wipe }) {
@@ -84,7 +85,10 @@ export function createSettings(app, { turn, shared, remove, wipe }) {
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: model.setting('keys', true), onchange: (e) => attempt(() => model.set('keys', e.target.checked)) }), h('span', {}, 'Einzelne Buchstaben als Tasten verwenden, zum Beispiel E für Archivieren')),
           button('Tasten und Lizenzen', 'keyboard', () => app.run('help'))),
         !app.trial && part('Dieser Browser',
-          h('p', { class: 'soft' }, 'Postfächer, Entwürfe und Einstellungen liegen unverschlüsselt in diesem Browser' + (usage > 1e5 ? ', zusammen etwa ' + size(usage) : '') + '. Wer an diesen Rechner und dein Benutzerkonto kommt, kann sie lesen.'),
+          h('p', { class: 'soft' }, model.store.kind === 'memory' ? 'Dieser Tab speichert die Inhalte nur bis zum Schließen.' :
+            'Postfächer, Entwürfe und Einstellungen liegen ' + (model.store.protected ? 'verschlüsselt' : 'unverschlüsselt') + ' in diesem Browser' + (usage > 1e5 ? ', zusammen etwa ' + size(usage) : '') +
+            (model.store.protected ? '. Sperren beendet Abgleich, Versand und Erinnerungen, bis du wieder entsperrst. Sichere offene Formulare in anderen Tabs vorher.' : '. Wer Zugang zu deinem Benutzerkonto auf diesem Rechner hat, kann sie lesen.')),
+          h('div', { class: 'inline-actions' }, controls(app)),
           location.protocol === 'file:' && h('p', { class: 'warning' }, icon('triangle-alert'), h('span', {}, 'Briefhafen ist gerade als Datei geöffnet. In Chrome, Edge und Safari teilen sich alle so geöffneten Seiten einen Speicher: Jede andere Datei, die dort als Seite läuft, könnte deine Mails lesen und löschen. Für echte Post nimm „npm start“ oder eine eigene Adresse mit https.')),
           button('Alles Örtliche löschen', 'trash-2', () => attempt(wipe)))),
       buttons: [{ label: 'Fertig', main: true }],

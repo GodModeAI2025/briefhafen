@@ -4,21 +4,28 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import * as playwright from 'playwright';
 import { picture, paper } from '../scripts/demo-files.mjs';
 import { createGraph, recipient } from '../src/mail/probe.js';
 import { RIGHTS } from '../src/mail/login.js';
 import { fillAreas } from '../src/demo-areas.js';
 import { TABLES, OWNED } from '../src/core/store.js';
+import { protectionChecks } from './protection.mjs';
 
 const root = new URL('..', import.meta.url);
 const axe = readFileSync(new URL('node_modules/axe-core/axe.min.js', root), 'utf8');
-execFileSync(process.execPath, ['scripts/build.mjs', '--test'], { cwd: root });
-const TESTED = 'file:///tmp/briefhafen/index.html';
+// Each run owns its test page, earlier versions and disposable browser profiles.
+const dir = mkdtempSync(join(tmpdir(), 'briefhafen-ui-'));
+process.on('exit', () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+execFileSync(process.execPath, ['scripts/build.mjs', '--test'], { cwd: root, env: { ...process.env, BRIEFHAFEN_TEST_DIR: dir } });
+const TESTED = pathToFileURL(join(dir, 'index.html')).href;
 const SHIPPED = new URL('index.html', root).href;
 // Signing in needs an address of its own, a file has none.
-let served = '/tmp/briefhafen/index.html';
+let served = new URL(TESTED);
 const server = createServer((q, a) => a.setHeader('Content-Type', 'text/html; charset=utf-8').end(readFileSync(served))).listen(0, '127.0.0.1');
 await new Promise((ok) => server.once('listening', ok));
 const HOME = `http://localhost:${server.address().port}/`;
@@ -107,7 +114,7 @@ async function check(name) {
     a.deliver({ subject: 'Halb fertig', isDraft: true, isRead: true, toRecipients: [ole], body: text('Das fehlt noch.'), receivedDateTime: hours(8), attachments: [{ name: 'plan.txt', contentType: 'text/plain', contentBytes: btoa('Plan') }, { name: 'alt.txt', contentType: 'text/plain', contentBytes: btoa('Alt') }] }, 'drafts');
     b.deliver({ subject: 'Beitrag für das nächste Jahr', from: ole, toRecipients: [bo], body: text('Bleibt gleich.'), receivedDateTime: hours(3) });
     const context = keep
-      ? await playwright[name].launchPersistentContext(mkdtempSync('/tmp/briefhafen/profil-'), { viewport: { width, height }, locale: 'de-DE', timezoneId: 'Europe/Berlin', colorScheme: 'light', ...more })
+      ? await playwright[name].launchPersistentContext(mkdtempSync(join(dir, 'profil-')), { viewport: { width, height }, locale: 'de-DE', timezoneId: 'Europe/Berlin', colorScheme: 'light', ...more })
       : await browser.newContext({ viewport: { width, height }, locale: 'de-DE', timezoneId: 'Europe/Berlin', colorScheme: 'light', ...more });
     o.context = context;
     context.office = o;
@@ -840,7 +847,7 @@ async function check(name) {
     await page.evaluate(() => window.briefhafen.app.sync());
     await page.waitForSelector('.apart');
     assert.equal(await page.locator('.side-foot .state').textContent(), 'Nicht verbunden');
-    assert.deepEqual(await page.locator('#notices .notice:visible').allTextContents(), [], 'ein ruhiger Hinweis, keine Fehlermeldung');
+    assert.deepEqual(await page.locator('#notices .notice[role=alert]:visible').allTextContents(), [], 'ein ruhiger Hinweis, keine Fehlermeldung');
     await editor(page).click();
     await page.keyboard.press('End');
     await page.keyboard.type(' Letztes Wort.');
@@ -1149,6 +1156,9 @@ async function check(name) {
       });
       assert.ok(seen.send[0] >= 60 && seen.tools[1] <= 530.5 && seen.tools[0] >= seen.sheet[1] - 1, JSON.stringify(seen));
       assert.ok(seen.caret[0] >= seen.sheet[0] && seen.caret[1] <= seen.sheet[1], 'die Zeile mit der Schreibmarke bleibt zu sehen: ' + JSON.stringify(seen));
+      assert.equal(await page.locator('[data-notice=trial]').isVisible(), false);
+      assert.equal(await page.locator('.notice.reminder').evaluate((e) => getComputedStyle(e).visibility), 'hidden');
+      assert.match(await page.locator('.saved').evaluate((e) => getComputedStyle(e, '::before').content), /Probierpostfach/);
       await fits(page, 'mit Tastatur');
       await shot(page, `schreiben-tastatur-${colorScheme}-390`);
       await page.click('[data-tool=bold]');
@@ -1156,6 +1166,8 @@ async function check(name) {
       assert.match(await editor(page).innerHTML(), /<b>.*fett/);
       await keyboard(844, 0);
       assert.equal(await page.evaluate(() => document.documentElement.classList.contains('typing')), false);
+      assert.equal(await page.locator('[data-notice=trial]').isVisible(), true);
+      assert.equal(await page.locator('.notice.reminder').evaluate((e) => getComputedStyle(e).visibility), 'visible');
       // Back means saved
       await page.goBack();
       await pane('list');
@@ -2577,7 +2589,7 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
   });
 
   await step('Umstieg von 0.2 mit offenem Tab und Entwurf mit Anhang', async () => {
-    const oldFile = '/tmp/briefhafen/alt-02.html';
+    const oldFile = join(dir, 'alt-02.html');
     try {
       writeFileSync(oldFile, execFileSync('git', ['show', '593deb2:index.html'], { cwd: root, maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] }));
     } catch {
@@ -2619,21 +2631,65 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
       await row(page, 'Geändert in 0.2').dblclick();
       await editor(page).waitFor();
       assert.match(await editor(page).innerText(), /Wichtig/);
-      await page.fill('#c-subject', 'Geändert in 0.3');
+      await page.fill('#c-subject', 'Geändert in der aktuellen Fassung');
       await page.click('#compose .shut');
       await folder(old, 'Entwürfe').click();
-      await row(old, 'Geändert in 0.3').waitFor();
-      assert.deepEqual(await snapshot(old), [2, [['Geändert in 0.3', 'Zwölf']], 'Aus 0.2']);
+      await row(old, 'Geändert in der aktuellen Fassung').waitFor();
+      assert.deepEqual(await snapshot(old), [2, [['Geändert in der aktuellen Fassung', 'Zwölf']], 'Aus 0.2']);
       assert.equal(o.sent().length, 0);
     } finally {
-      served = '/tmp/briefhafen/index.html';
+      served = new URL(TESTED);
+      await o.close();
+    }
+  });
+
+  await step('Umstieg von 0.3 mit Anmeldung und anschließendem Kennwortschutz', async () => {
+    const old = join(dir, 'alt-03.html');
+    try {
+      writeFileSync(old, execFileSync('git', ['show', '55d8691:index.html'], { cwd: root, maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] }));
+    } catch {
+      console.log(name + ': Umstieg von 0.3 übersprungen, die alte Fassung fehlt im Git-Verlauf.');
+      return false;
+    }
+    const o = await office({ keep: name === 'webkit' });
+    try {
+      served = old;
+      const p = await o.page();
+      await o.connect(p);
+      await letter(p, { subject: 'Alte Schleuse', text: 'Vom dritten Steg.' });
+      await p.setInputFiles('#c-files', { name: 'anker.txt', mimeType: 'text/plain', buffer: Buffer.from('Alte Werft') });
+      await p.waitForSelector('#compose .file');
+      await stored(p);
+      served = new URL('index.html', root);
+      await p.reload();
+      await o.synced(p);
+      assert.equal(await p.evaluate(() => typeof window.briefhafen), 'undefined');
+      await p.click('#protect-offer >> text=Einrichten');
+      const dialog = p.locator('dialog[open]');
+      await dialog.locator('input[type=password]').first().fill('Frische Brise 33');
+      await dialog.locator('input[type=password]').last().fill('Frische Brise 33');
+      await dialog.locator('input[type=checkbox]').check();
+      await dialog.getByText('Ersatzschlüssel erstellen', { exact: true }).click();
+      const spare = await dialog.locator('code').textContent();
+      await dialog.locator('input[type=checkbox]').check();
+      await dialog.getByText('Schutz einschalten', { exact: true }).click();
+      await dialog.locator('input[type=password]').fill(spare);
+      await dialog.getByText('Entsperren', { exact: true }).click();
+      await o.synced(p);
+      await p.waitForSelector('#compose .file');
+      assert.equal(await p.locator('#c-subject').inputValue(), 'Alte Schleuse');
+      assert.match(await editor(p).innerText(), /Vom dritten Steg/);
+      assert.ok(await p.locator('#compose .file').first().innerText().then(s => s.includes('anker.txt')));
+      assert.equal(o.sent().length, 0);
+    } finally {
+      served = new URL(TESTED);
       await o.close();
     }
   });
 
   await step('Umstieg von 0.1', async () => {
     // The page as it was delivered, out of the history of this project.
-    const OLD = '/tmp/briefhafen/alt.html';
+    const OLD = join(dir, 'alt.html');
     try {
       writeFileSync(OLD, execFileSync('git', ['show', '0161379:index.html'], { cwd: root, maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] }));
     } catch {
@@ -2683,7 +2739,7 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
         const more = () => (s.get('x').onsuccess = () => performance.now() < end && more());
         more();
       });
-      served = '/tmp/briefhafen/index.html';
+      served = new URL(TESTED);
       const page = await o.page();
       await row(page, 'Planken für den Steg').waitFor();
       assert.equal(await page.locator('[data-notice=storage]').count(), 0);
@@ -2707,7 +2763,7 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
       const stuck = await p.page();
       await p.connect(stuck);
       await stuck.evaluate(async () => (window.held = await new Promise((ok) => (indexedDB.open('briefhafen', 1).onsuccess = (e) => ok(e.target.result)))));
-      served = '/tmp/briefhafen/index.html';
+      served = new URL(TESTED);
       const late = await p.page();
       await late.waitForSelector('[data-notice=storage]');
       assert.match(await late.locator('[data-notice=storage]').textContent(), /Ein anderer Tab hält den Speicher noch in einer alten Fassung offen\. Schließe ihn und lade diese Seite neu\./);
@@ -2716,7 +2772,7 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
       await row(late, 'Planken für den Steg').waitFor();
       await p.close();
     } finally {
-      served = '/tmp/briefhafen/index.html';
+      served = new URL(TESTED);
     }
     await o.close();
   });
@@ -3903,6 +3959,107 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     assert.equal(await model(page, (a) => a.model.all('jobs').length), 0);
     await page.context().close();
   });
+  const chooseExchange = async (page, button, name, text) => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), clickText(page, button)]);
+    await chooser.setFiles({ name, mimeType: name.endsWith('.ics') ? 'text/calendar' : 'text/vcard', buffer: Buffer.from(text) });
+  };
+  const downloaded = async (page, filename) => {
+    const [file] = await Promise.all([page.waitForEvent('download'), clickText(page, 'Herunterladen')]);
+    assert.equal(file.suggestedFilename(), filename);
+    return readFileSync(await file.path(), 'utf8');
+  };
+  await step('Dateiaustausch – Termine ohne Einladung', async () => {
+    const page = await trial();
+    const d = lastDialog(page);
+    const source = ['BEGIN:VCALENDAR','VERSION:2.0','METHOD:REQUEST','BEGIN:VEVENT','SUMMARY:Treffen auf der Fähre','LOCATION:Ostsee','DTSTART:20261223T121500Z','DTEND:20261223T130000Z','ATTENDEE:mailto:ole@example.org','CLASS:PRIVATE','DESCRIPTION:Erste\\nZweite','END:VEVENT','BEGIN:VEVENT','DTSTART:20261223T120000Z','RRULE:FREQ=DAILY','END:VEVENT','END:VCALENDAR'].join('\r\n');
+    await page.click('#areas [data-area=calendar]');
+    await chooseExchange(page, 'ICS-Datei öffnen', 'besuch.ics', source);
+    await d.getByText('Termin auswählen').waitFor();
+    assert.match(await d.textContent(), /1 ausgelassen/);
+    await clickText(page, 'Vorschau');
+    await d.getByText('Termin aus ICS').waitFor();
+    assert.equal(await d.getByLabel('Titel').inputValue(), 'Treffen auf der Fähre');
+    assert.equal(await d.getByLabel('Beginn', { exact: true }).inputValue(), '2026-12-23T13:15');
+    assert.equal(await d.getByLabel('Teilnehmende').inputValue(), '');
+    assert.ok(await d.getByLabel('Privater Termin').isChecked());
+    assert.equal(await d.getByLabel('Beschreibung').inputValue(), 'Erste\nZweite');
+    await accessible(page, 'Termin aus ICS');
+    await shot(page, 'termin-import');
+    await clickText(page, 'Abbrechen');
+    assert.equal(await model(page, a => a.shown('calendar').some(t => t.title === 'Treffen auf der Fähre')), false);
+    await chooseExchange(page, 'ICS-Datei öffnen', 'besuch.ics', source);
+    await clickText(page, 'Vorschau');
+    await doneForm(page);
+    await page.waitForSelector('#calendar .card h2 >> text=Treffen auf der Fähre');
+    await clickText(page, 'Termin als ICS');
+    const ics = await downloaded(page, 'termin.ics');
+    assert.match(ics, /DTSTART:20261223T121500Z/);
+    assert.doesNotMatch(ics, /ATTENDEE|example|DESCRIPTION|RRULE/);
+    assert.equal(await model(page, a => a.graph.mailed.length), 0);
+    assert.deepEqual(page.outside, []);
+    await page.context().close();
+  });
+  await step('Dateiaustausch – Visitenkarte als Anhang und Datei', async () => {
+    const page = await trial({ width: 390, height: 844 });
+    const d = lastDialog(page);
+    const source = ['BEGIN:VCARD','VERSION:3.0','FN:Hanna Meer','N:Meer;Hanna;;;','EMAIL:hanna@amt.example','TEL;TYPE=cell:+491234','TEL;TYPE=HOME:0555111','NOTE:Intern','PHOTO;VALUE=URI:https://bilder.example/privat','END:VCARD'].join('\r\n');
+    await deliver(page, htmlMail('Besuch an Bord', '<p>Neue Kontaktperson</p>', { attachments: [{ name: 'Kontakt.vcf', contentType: 'text/vcard', contentBytes: Buffer.from(source).toString('base64') }] }));
+    await read(page, 'Besuch an Bord');
+    await fits(page, 'Visitenkarte in Mail');
+    await clickText(page, 'vCard ansehen');
+    await d.getByText('Kontakt aus vCard').waitFor();
+    assert.equal(await d.getByLabel('E-Mail-Adressen').inputValue(), 'hanna@amt.example');
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fits(page, 'Kontakt übernehmen');
+    await accessible(page, 'Kontakt übernehmen');
+    await doneForm(page);
+    await page.waitForSelector('#contacts .card h2 >> text=Hanna Meer');
+    await clickText(page, 'vCard sichern');
+    const minimal = await downloaded(page, 'kontakt.vcf');
+    assert.match(minimal, /Hanna Meer/);
+    assert.doesNotMatch(minimal, /Intern|0555111|PHOTO|bilder/);
+    await clickText(page, 'vCard sichern');
+    await d.getByRole('checkbox').check();
+    await fits(page, 'vCard sichern');
+    await shot(page, 'kontakt-export');
+    const all = await downloaded(page, 'kontakt.vcf');
+    assert.match(all, /Intern/);
+    assert.match(all, /0555111/);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await chooseExchange(page, 'vCard öffnen', 'nochmal.vcf', all);
+    await clickText(page, 'Speichern');
+    await d.getByText('Adresse bereits vorhanden').waitFor();
+    await clickText(page, 'Abbrechen');
+    await clickText(page, 'Abbrechen');
+    assert.equal(await model(page, a => a.shown('contacts').filter(c => c.name === 'Hanna Meer').length), 1);
+    assert.deepEqual(page.outside, []);
+    await page.context().close();
+  });
+  await step('Dateiaustausch – Aufgabe mit stabiler Kennung', async () => {
+    const page = await trial();
+    const d = lastDialog(page);
+    await openNew(page, 'tasks');
+    await d.getByLabel('Aufgabe', { exact: true }).fill('Vertrag prüfen');
+    await d.getByLabel('Beschreibung').fill('Interne Angaben');
+    await d.getByLabel('Fällig am').fill('2026-12-28');
+    await doneForm(page);
+    await clickText(page, 'Aufgabe als Datei');
+    await accessible(page, 'Aufgabe übergeben');
+    const basic = JSON.parse(await downloaded(page, 'aufgabe.json'));
+    assert.equal(basic.format, 'arbeitsschritte/1');
+    assert.equal(basic.tasks[0].title, 'Vertrag prüfen');
+    assert.equal(basic.tasks[0].notes, undefined);
+    await clickText(page, 'Erledigt');
+    await quietSync(page);
+    await clickText(page, 'Aufgabe als Datei');
+    await d.getByRole('checkbox').check();
+    const finished = JSON.parse(await downloaded(page, 'aufgabe.json')).tasks[0];
+    assert.equal(finished.id, basic.tasks[0].id);
+    assert.equal(finished.done, true);
+    assert.equal(finished.notes, 'Interne Angaben');
+    assert.equal(finished.due, '2026-12-28');
+    await page.context().close();
+  });
   await step('Termin anlegen, Gäste, ändern und absagen', async () => {
     const page = await trial();
     await openNew(page, 'calendar');
@@ -4092,6 +4249,7 @@ await page.click(width < 1000 ? '.write-here' : '[data-command=new]');
     await page.context().close();
   });
 
+  await protectionChecks({ step, open, office, model, letter, stored, row, editor, eml, accessible, fits, shot, HOME, TESTED, name });
   const version = browser.version();
   await browser.close();
   assert.deepEqual(errors, []);

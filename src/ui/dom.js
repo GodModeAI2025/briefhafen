@@ -2,6 +2,7 @@ import { shapes } from 'briefhafen:assets';
 
 export function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
+  if (['input', 'textarea', 'select', 'form'].includes(tag)) e.setAttribute('autocomplete', 'off');
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
@@ -45,23 +46,23 @@ export function toast(text, action = null, seconds = 6) {
 
 let titles = 0;
 // Resolves with the value of the pressed button, or null when dismissed.
-export function dialog({ title, body, buttons = [], wide = false, ready = () => {}, guard = false, note }) {
+export function dialog({ title, body, buttons = [], wide = false, ready = () => {}, guard = false, note, required = false }) {
   return new Promise((ok) => {
     let value = null;
     let dirty = false;
     let busy = false;
     const leave = async () => {
-      if (busy) return;
+      if (required || (busy && !d.hasAttribute('data-interruptible'))) return;
       if (dirty && !(await ask('Änderungen verwerfen?', 'Deine Eingaben sind noch nicht gesichert.', 'Verwerfen', { danger: true }))) return;
       d.close();
     };
-    const warn = (e) => { if (dirty) e.preventDefault(); };
+    const warn = (e) => { if (dirty && d.open) e.preventDefault(); };
     const id = 'dialog-title' + ++titles;
     const d = h(
       'dialog',
       { class: wide ? 'wide' : '', 'aria-labelledby': id },
       h('form', { method: 'dialog', novalidate: true, onsubmit: (e) => e.preventDefault() },
-        h('header', {}, h('h2', { id }, title), iconButton('Schließen', 'x', leave)),
+        h('header', {}, h('h2', { id }, title), !required && iconButton('Schließen', 'x', leave)),
         h('div', { class: 'dialog-body' }, body),
         note,
         h('p', { class: 'dialog-error', role: 'alert' }),
@@ -69,7 +70,7 @@ export function dialog({ title, body, buttons = [], wide = false, ready = () => 
           ? h('footer', {}, buttons.map((b) =>
               h('button', {
                 type: b.main ? 'submit' : 'button',
-                class: b.danger ? 'danger' : b.main ? 'main' : '',
+                class: b.danger ? 'danger' : b.main ? 'main' : '', disabled: b.wait,
                 onclick: async (e) => {
                   e.preventDefault();
                   if (busy) return;
@@ -81,7 +82,7 @@ export function dialog({ title, body, buttons = [], wide = false, ready = () => 
                   error.textContent = '';
                   try {
                     const v = b.run ? await b.run(d) : b.value;
-                    if (v === false) return;
+                    if (v === false || !d.open) return;
                     value = v ?? b.value ?? true;
                     d.close();
                   } catch (x) {
@@ -115,6 +116,7 @@ export function dialog({ title, body, buttons = [], wide = false, ready = () => 
     const messages = document.querySelector('#toast');
     d.append(messages);
     d.showModal();
+    for (const b of d.querySelectorAll('footer button:disabled')) setTimeout(() => (b.disabled = false), 500);
     ready(d);
   });
 }

@@ -600,7 +600,14 @@ dialog header .plain { flex: none; }
 dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 20px 18px; }
 .field { display: grid; gap: 5px; font-weight: 550; }
 .field small { font-weight: 400; }
-.dialog-body :is(input[type=text], textarea) { width: 100%; min-height: 38px; padding: 7px 12px; border: 1px solid light-dark(#90a8ae, #4d6e76); border-radius: var(--r); background: var(--field); font-weight: 400; }
+.dialog-body :is(input[type=text], input[type=password], textarea) { width: 100%; min-height: 38px; padding: 7px 12px; border: 1px solid light-dark(#90a8ae, #4d6e76); border-radius: var(--r); background: var(--field); font-weight: 400; }
+.privacy { display: grid; min-width: 0; gap: 14px; border: 0; margin: 0; padding: 0; }
+.privacy + [role=status]:not(:empty) { padding-top: 12px; font-weight: 650; }
+.privacy code { display: block; padding: 12px; overflow-wrap: anywhere; user-select: all; }
+.suspended { margin: auto; grid-area: 1 / 1 / -1 / -1; display: grid; justify-items: start; gap: 16px; max-width: 32rem; padding: 20px; }
+#protect-offer { flex-wrap: wrap; gap: 4px 12px; }
+#protect-offer button { min-height: 36px; }
+#protect-start { margin-top: 10px; }
 .dialog-body textarea { display: block; resize: vertical; line-height: 1.45; }
 .connect { display: grid; gap: 14px; }
 .connect details { margin: 0; }
@@ -809,11 +816,15 @@ details .source { margin-top: 10px; max-height: 240px; font-size: var(--t-s); }
   .check { min-height: 44px; align-items: center; }
   .check input { margin: 0; }
   summary { padding: 12px 0; }
-  .segments span, .dialog-body input[type=text] { min-height: 44px; }
+  .segments span, .dialog-body :is(input[type=text],input[type=password]), #protect-offer button { min-height: 44px; }
   .copy button, .box button { min-height: 44px; }
   #folders .apart button { min-height: 44px; }
   /* The keys of the phone lie over the page. The sheet shrinks to what is left, the tools move down to the thumbs. */
   .typing #compose { position: fixed; z-index: 15; inset: var(--shift) 0 auto; height: var(--view); background: var(--paper); }
+  /* iOS can scroll the notices halfway under the status bar. Keep alerts and the trial label. */
+  .typing body[data-pane=compose] #notices > :is([data-notice=trial], #protect-offer, .reminder) { visibility: hidden; }
+  .typing body:has([data-notice=trial]) .saved::before { content: "Probierpostfach · "; color: var(--accent); font-weight: 650; }
+  .typing body:has([data-notice=trial]) .saved:empty::before { content: "Probierpostfach · kein Versand"; }
   .typing .tools-bar { order: 1; border: 0; border-top: 1px solid var(--line); }
   .typing #toast { inset: calc(var(--shift) + 58px) 0 auto; }
   #list { border: 0; }

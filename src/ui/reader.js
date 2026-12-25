@@ -7,6 +7,8 @@ import { STATES } from './compose.js';
 import { senderWarnings, fileRisk, safeLink, clean, bare, SAFE } from '../mail/check.js';
 import { due } from '../mail/outbox.js';
 import { inviteCard } from './events.js';
+import { exchangeArea, openExchange } from './transfer.js';
+import { FILE_LIMIT } from '../mail/transfer.js';
 
 const DRAFT = ['edit', 'resend', 'delete'];
 const BAR = ['reply', 'replyAll', 'forward', 'archive', 'delete', 'junk', 'move', 'flag', 'unread'];
@@ -315,12 +317,21 @@ export function createReader(app, root) {
     const face = [icon(fileIcon(name, risk)), h('span', {}, h('b', {}, name), h('small', {}, note))];
     // In a draft from the mailbox some files are known by name only.
     if (f.kind === 'link' || (m.local && !f.blob)) return h('div', { class: 'file' }, face);
-    return h('button', { type: 'button', class: 'file ' + risk, title: name + ' sichern', onclick: () => app.attempt(() => keep(m, f, name)) }, face, icon('download'));
+    const download = h('button', { type: 'button', class: 'file ' + risk, title: name + ' sichern', onclick: () => app.attempt(() => keep(m, f, name)) }, face, icon('download'));
+    const area = exchangeArea(name);
+    if (!area || f.size > FILE_LIMIT || !app.online().some(a => app.isOn(a, area))) return download;
+    return h('div', { class: 'inline-actions' }, download, button(area === 'calendar' ? 'Termin ansehen' : 'vCard ansehen', area === 'calendar' ? 'calendar-days' : 'user', () => app.attempt(async () => {
+      const current = app.model;
+      const blob = await attachmentData(m, f);
+      if (app.model === current) await openExchange(app, area, blob);
+    })));
+  }
+  async function attachmentData(m, f) {
+    const bytes = f.blob ? f.blob : f.data === undefined ? await app.engine(m.account).sync.download(m, f) : Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+    return new Blob([bytes], { type: 'application/octet-stream' });
   }
   async function keep(m, f, name) {
-    if (!(await maySave(name))) return;
-    const bytes = f.blob ? f.blob : f.data === undefined ? await app.engine(m.account).sync.download(m, f) : Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
-    save(new Blob([bytes], { type: 'application/octet-stream' }), name);
+    if (await maySave(name)) save(await attachmentData(m, f), name);
   }
 
   // Prints from a frame of its own, so only the message ends up on paper. Without scripts inside it may open the print dialog.

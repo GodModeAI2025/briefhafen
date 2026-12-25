@@ -74,7 +74,7 @@ const warning = (to, app, account) => inviting(to) && [
 ].filter(Boolean);
 const name = (app, c) => c.name + ' · ' + app.account(c).address;
 
-async function editor(app, { event, slot, mail, contact } = {}) {
+async function editor(app, { event, slot, mail, contact, imported } = {}) {
   const current = event && await choose(app, event);
   if (event && !current) return;
   const record = current || null;
@@ -88,16 +88,17 @@ async function editor(app, { event, slot, mail, contact } = {}) {
   const calendar = pick(candidates.map((c) => [c.key, name(app, c)]), wanted);
   calendar.disabled = existing;
   const chosen = () => candidates.find((c) => c.key === calendar.value);
-  const start = record?.start ?? slot?.start ?? Math.ceil((Date.now() + 1) / 18e5) * 18e5;
-  const sameDay = record?.allDay ?? slot?.allDay ?? false;
+  const initial = record || imported || slot;
+  const start = initial?.start ?? Math.ceil((Date.now() + 1) / 18e5) * 18e5;
+  const sameDay = initial?.allDay ?? false;
   const z = ianaZone(record?.zone) || localZone();
   const zones = [...new Set([z, localZone(), 'UTC', ...(Intl.supportedValuesOf?.('timeZone') || [])])];
   const zone = pick(zones.map((v) => [v, v.replaceAll('_', ' ')]), z);
-  const title = input(record?.title || mail?.subject || '', 'text', { placeholder: 'Worum geht es?' });
-  const place = input(record?.place);
+  const title = input(initial?.title || mail?.subject || '', 'text', { placeholder: 'Worum geht es?' });
+  const place = input(initial?.place);
   const allDay = check('Ganztägig', sameDay);
-  const from = input(sameDay ? record?.first || slot.first : when(start, z), sameDay ? 'date' : 'datetime-local');
-  const to = input(sameDay ? record?.last || slot.last : when(record?.end || slot?.end || start + 36e5, z), from.type);
+  const from = input(sameDay ? initial.first : when(start, z), sameDay ? 'date' : 'datetime-local');
+  const to = input(sameDay ? initial.last : when(initial?.end ?? start + 36e5, z), from.type);
   const recur = !record?.master && recurrence(record?.repeat, from.value.slice(0, 10));
   const show = pick([['busy', 'Beschäftigt'], ['free', 'Frei'], ['tentative', 'Mit Vorbehalt'], ['oof', 'Abwesend'], ['workingElsewhere', 'Anderer Arbeitsort'], ['unknown', 'Unbekannt']], record?.show || (sameDay ? 'free' : 'busy'));
   const r = existing ? record.remind : sameDay ? null : 15;
@@ -106,7 +107,7 @@ async function editor(app, { event, slot, mail, contact } = {}) {
   const remind = pick([...offsets], String(r ?? ''));
   const online = check('Onlinebesprechung', record?.online);
   online.querySelector('input').disabled = !!record?.online;
-  const secret = check('Privater Termin', record?.private);
+  const secret = check('Privater Termin', initial?.private);
   const request = check('Um Antwort bitten', record?.ask ?? true);
   const important = pick([['normal', 'Normal'], ['high', 'Hoch'], ['low', 'Niedrig']], record?.importance);
   const savedPeople = record?.people || (contact ? [contact] : []);
@@ -124,7 +125,7 @@ async function editor(app, { event, slot, mail, contact } = {}) {
     }));
   };
   const cats = categories(record || {});
-  const body = areaText(record?.text ?? mail?.preview ?? '', 5);
+  const body = areaText(initial?.text ?? mail?.preview ?? '', 5);
   let styled = false;
   const hint = h('small', {});
   if (existing && record.text === undefined && owner && !record.online) {
@@ -145,8 +146,8 @@ async function editor(app, { event, slot, mail, contact } = {}) {
       if (to.value < from.value) throw Error('Der letzte Tag liegt vor dem ersten.');
       return { allDay: true, first: from.value, last: to.value, zone: tz };
     }
-    const a = readTime(from.value, zone.value, record?.start);
-    const b = readTime(to.value, zone.value, record?.end);
+    const a = readTime(from.value, zone.value, initial?.start);
+    const b = readTime(to.value, zone.value, initial?.end);
     if (b < a) throw Error('Das Ende liegt vor dem Anfang.');
     return { allDay: false, start: a, end: b, zone: tz };
   }
@@ -237,6 +238,7 @@ async function editor(app, { event, slot, mail, contact } = {}) {
     if (!existing) show.value = whole ? 'free' : 'busy';
   };
   const contents = h('div', { class: 'editor-fields', oninput: preview },
+    imported && h('p', {}, 'Prüfe Kalender, Uhrzeit und Beschreibung. Speichern legt eine Kopie an. Gäste, Anhänge und Erinnerungen aus der Datei bleiben draußen. Niemand erhält eine Antwort.'),
     owner ? field('Titel', title) : h('p', {}, h('strong', {}, record.title), h('br'), whenText(record), h('br'), 'Du kannst deine eigene Anzeige und Erinnerung ändern.'),
     owner && pair(field('Kalender', calendar), field('Zeitzone', zone)),
     owner && allDay,
@@ -257,7 +259,7 @@ async function editor(app, { event, slot, mail, contact } = {}) {
     pair(cats.field, owner && field('Wichtigkeit', important)), secret);
   preview();
   const key = await editDialog({
-    title: series ? 'Serie bearbeiten' : existing ? 'Termin bearbeiten' : 'Neuer Termin', body: contents, note, focus: owner ? title : remind,
+    title: series ? 'Serie bearbeiten' : existing ? 'Termin bearbeiten' : imported ? 'Termin aus ICS' : 'Neuer Termin', body: contents, note, focus: owner ? title : remind,
     run: async () => {
       const c = chosen();
       if (!app.model.get('calendars', c.key)?.write) throw Error('Dieser Kalender ist nicht mehr beschreibbar.');
@@ -348,7 +350,7 @@ export function registerEvents(app) {
   const active = (e) => live(app, e) && !e.cancelled;
   const available = () => app.model.all('calendars').some((c) => c.write && app.isOn(app.account(c), 'calendar'));
   app.register({
-    newEvent: { area: 'calendar', label: 'Neuer Termin', icon: 'plus', key: 'n', when: available, run: ({ slot, contact }) => editor(app, { slot, contact }) },
+    newEvent: { area: 'calendar', label: 'Neuer Termin', icon: 'plus', key: 'n', when: available, run: ({ slot, contact, imported }) => editor(app, { slot, contact, imported }) },
     editEvent: { area: 'calendar', label: 'Termin bearbeiten', icon: 'pen-line', key: 'b', when: ({ event }) => active(event), run: ({ event }) => editor(app, { event }) },
     deleteEvent: { area: 'calendar', label: 'Termin löschen', icon: 'trash-2', key: 'Delete', when: ({ event }) => live(app, event), run: ({ event }) => cancel(app, event) },
     answerEvent: { area: 'calendar', label: 'Einladung beantworten', icon: 'reply', key: 'r', when: ({ event }) => active(event) && !mine(event) && !!event.organizer?.address, run: ({ event }) => answer(app, event) },
